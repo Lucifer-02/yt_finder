@@ -96,8 +96,13 @@ class StoreRefreshTests(unittest.TestCase):
         bad = Segment("x", float("nan"), 1)
         with self.assertRaises(ValueError):
             self.store.save_video(
-                VIDEO, "youtube", "", [bad], language="vi",
-                source_mode="auto_generated", requested_language="vi",
+                VIDEO,
+                "youtube",
+                "",
+                [bad],
+                language="vi",
+                source_mode="auto_generated",
+                requested_language="vi",
             )
         self.assertEqual(self.texts(), [("vi", "manual", "old")])
 
@@ -115,12 +120,16 @@ class StoreRefreshTests(unittest.TestCase):
         class DbProxy:
             def __init__(self, db):
                 self._db = db
+
             def __getattr__(self, name):
                 return getattr(self._db, name)
+
             def __enter__(self):
                 return self._db.__enter__()
+
             def __exit__(self, *a):
                 return self._db.__exit__(*a)
+
             executemany = staticmethod(failing)
 
         real = self.store.db

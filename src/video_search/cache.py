@@ -321,9 +321,7 @@ class EmbeddingStore:
                 parts: list[str] = []
                 if exact_bigrams:
                     parts.append(
-                        "{title_exact text_exact}: ("
-                        + " OR ".join(exact_bigrams)
-                        + ")"
+                        "{title_exact text_exact}: (" + " OR ".join(exact_bigrams) + ")"
                     )
                 if folded_bigrams:
                     parts.append(

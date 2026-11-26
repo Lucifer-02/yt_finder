@@ -44,7 +44,9 @@ class MigrationTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(
-                sorted(r[0] for r in db.execute("SELECT DISTINCT source FROM transcripts")),
+                sorted(
+                    r[0] for r in db.execute("SELECT DISTINCT source FROM transcripts")
+                ),
                 ["whisper", "youtube"],
             )
 

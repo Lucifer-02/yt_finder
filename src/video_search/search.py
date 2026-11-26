@@ -177,9 +177,7 @@ def _refine_moment_start(
     used to admit segments that belong only to later windows.
     """
     window_limit = window_start + window_seconds
-    in_window = [
-        seg for seg in segments if window_start <= seg.start < window_limit
-    ]
+    in_window = [seg for seg in segments if window_start <= seg.start < window_limit]
     if len(in_window) <= 1:
         return window_start
 
@@ -373,7 +371,7 @@ class SearchEngine:
                 continue
             seen_desc_videos.add(video_id)
             desc_text = description_embedding_text(
-                str(p.get("title") or ""), str(p.get("description") or "")
+                p.get("title") or "", p.get("description") or ""
             )
             if desc_text:
                 desc_video_ids.append(video_id)
@@ -862,9 +860,9 @@ class SearchEngine:
         np.maximum.at(pooled, owners, predicted)
         rerank_scores = dict(zip(candidates, pooled.tolist()))
         cand_set = set(candidates)
-        order = sorted(
-            candidates, key=lambda i: (-rerank_scores[i], -scores[i], i)
-        ) + [i for i in order if i not in cand_set]
+        order = sorted(candidates, key=lambda i: (-rerank_scores[i], -scores[i], i)) + [
+            i for i in order if i not in cand_set
+        ]
         logger.info(
             "Reranking complete: candidates=%d pairs=%d elapsed_seconds=%.3f",
             len(candidates),

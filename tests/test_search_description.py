@@ -58,8 +58,12 @@ class DescriptionLexicalTests(unittest.TestCase):
     def test_description_only_term_matches_no_window_in_either_lexical_mode(self):
         description = "Chuyên đề sirtuin độc quyền"
         docs = [
-            window(f"đoạn số {i} nói chuyện khác", "long", start=30 * i,
-                   description=description)
+            window(
+                f"đoạn số {i} nói chuyện khác",
+                "long",
+                start=30 * i,
+                description=description,
+            )
             for i in range(6)
         ]
         docs.append(window("sirtuin trong lời nói", "short", description=""))
@@ -77,7 +81,9 @@ class DescriptionLexicalTests(unittest.TestCase):
             {**base[1], "description": "kháng insulin"},
         ]
         plain = self.cache.lexical_scores("kháng insulin", base).tolist()
-        with_description = self.cache.lexical_scores("kháng insulin", described).tolist()
+        with_description = self.cache.lexical_scores(
+            "kháng insulin", described
+        ).tolist()
         self.assertEqual(plain, with_description)
 
     def test_previous_description_index_tables_and_state_are_left_untouched(self):
@@ -113,9 +119,7 @@ class DescriptionLexicalTests(unittest.TestCase):
 
 class DescriptionPriorTests(unittest.TestCase):
     def test_prior_is_rank_based_and_mean_neutral(self):
-        reward, neutral = description_prior(
-            np.array([0.2, 0.9, 0.5], dtype=np.float32)
-        )
+        reward, neutral = description_prior(np.array([0.2, 0.9, 0.5], dtype=np.float32))
         self.assertGreater(reward[1], reward[2])
         self.assertGreater(reward[2], reward[0])
         self.assertAlmostEqual(neutral, float(reward.mean()))

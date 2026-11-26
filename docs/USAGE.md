@@ -157,10 +157,10 @@ Sau `uv sync --all-extras`, kiểm tra từ cùng môi trường root:
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
 uv run --locked pyrefly check --python-interpreter-path .venv/bin/python --min-severity=warn
-uv run --locked python -m unittest tests.test_applications tests.test_core tests.test_filtering tests.test_moments tests.test_search tests.test_services tests.test_corpus_v2 tests.test_workflows tests.test_interactive tests.test_cli_logging tests.test_search_logging tests.test_collector tests.test_collector_logging tests.test_collector_migration tests.test_collection_resilience tests.test_video_collection tests.test_playlist_collection -q
+uv run --locked python -m unittest discover -s tests -t . -q
 ```
 
-Lệnh unittest trên là nhóm core/CLI/workflows. Kiểm tra web và E2E bằng:
+Lệnh `discover` chạy toàn bộ test, gồm cả web và E2E. Chạy riêng nhóm web/E2E bằng:
 
 ```bash
 uv run --locked python -m unittest tests.test_web tests.test_web_parity tests.test_web_logging -q

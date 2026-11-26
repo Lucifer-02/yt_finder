@@ -610,7 +610,7 @@ class SearchTests(unittest.TestCase):
             moments = results[0].get("moments", [])
             self.assertEqual(len(moments), 3)
             for idx, m1 in enumerate(moments):
-                for m2 in moments[idx + 1:]:
+                for m2 in moments[idx + 1 :]:
                     self.assertTrue(
                         max(m1["start"], m2["start"]) >= min(m1["end"], m2["end"]),
                         f"Moments overlap: {m1} and {m2}",
@@ -706,19 +706,21 @@ class SearchTests(unittest.TestCase):
             },
         ]
         # Description is a video-level signal (semantic prior); it never feeds window BM25.
-        self.assertEqual(self.cache.lexical_scores("insulin", docs).tolist(), [0.0, 0.0])
+        self.assertEqual(
+            self.cache.lexical_scores("insulin", docs).tolist(), [0.0, 0.0]
+        )
 
     def test_reranker_alias_min_rerank_score_and_validation(self):
         self.update("nội dung thử nghiệm")
         reranker = Mock()
         reranker.tokenizer = FakeTokenizer()
-        reranker.predict.side_effect = lambda pairs, **kwargs: np.array([-2.5] * len(pairs))
+        reranker.predict.side_effect = lambda pairs, **kwargs: np.array(
+            [-2.5] * len(pairs)
+        )
         factory = Mock(return_value=reranker)
         setattr(self.module, "CrossEncoder", factory)
         with patch.dict("sys.modules", {"sentence_transformers": self.module}):
-            engine = SearchEngine(
-                self.cache, mode="hybrid", reranker_name="bge-m3"
-            )
+            engine = SearchEngine(self.cache, mode="hybrid", reranker_name="bge-m3")
             self.assertEqual(engine.reranker_name, RERANKERS["bge-m3"])
             self.assertEqual(
                 engine.search("ngoài kho", self.videos(), min_rerank_score=0.0), []
@@ -756,7 +758,9 @@ class SearchTests(unittest.TestCase):
             segments=(
                 TranscriptSegment("chào mừng các bạn quay lại kênh", 0.0, 10.0),
                 TranscriptSegment("hôm nay trời rất đẹp và mát mẻ", 12.0, 10.0),
-                TranscriptSegment("phần quan trọng về kháng insulin bắt đầu đây", 25.0, 12.0),
+                TranscriptSegment(
+                    "phần quan trọng về kháng insulin bắt đầu đây", 25.0, 12.0
+                ),
             ),
         )
         engine = SearchEngine(self.cache, mode="keyword")
@@ -798,12 +802,8 @@ class SearchTests(unittest.TestCase):
             window("deep part three", "deep", start=240),
         ]
         with patch.dict("sys.modules", {"sentence_transformers": self.module}):
-            engine = SearchEngine(
-                self.cache, mode="hybrid", reranker_name="mmarco"
-            )
-            results = engine.search_windows(
-                "query", docs, top=2, moments_per_video=3
-            )
+            engine = SearchEngine(self.cache, mode="hybrid", reranker_name="mmarco")
+            results = engine.search_windows("query", docs, top=2, moments_per_video=3)
         self.assertEqual([r["video_id"] for r in results], ["deep", "shallow"])
 
 

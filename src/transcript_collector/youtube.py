@@ -441,7 +441,9 @@ class YouTube:
                                 )
                                 try:
                                     with ydl.urlopen(track["url"]) as response:
-                                        data = json.loads(response.read().decode("utf-8"))
+                                        data = json.loads(
+                                            response.read().decode("utf-8")
+                                        )
                                     segments = parse_json3(data)
                                 except CaptionsUnavailable:
                                     # Only a genuinely empty track falls through. Transport,

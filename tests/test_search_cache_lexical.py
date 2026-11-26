@@ -36,7 +36,9 @@ class LexicalCacheIsolationTests(unittest.TestCase):
             "key TEXT NOT NULL UNIQUE, position INTEGER NOT NULL)"
         )
         for key in ("x", "y", "z"):
-            legacy.db.execute("INSERT INTO lexical_rows(key,position) VALUES(?,0)", (key,))
+            legacy.db.execute(
+                "INSERT INTO lexical_rows(key,position) VALUES(?,0)", (key,)
+            )
         legacy.db.execute(
             "INSERT OR REPLACE INTO search_state VALUES('lexical-v2','legacy')"
         )
