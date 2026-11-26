@@ -15,16 +15,29 @@ Host chỉ `127.0.0.1|localhost`; đường dẫn tương đối của form tín
 
 ## Giao diện và API
 
-Tìm kiếm, Thu thập và Thư viện cung cấp các tùy chọn CLI trong
-mục **Nâng cao**, hàng đợi/lịch sử/hủy/chạy lại, tiến độ và tải JSON.
-Thư viện đọc DB mặc định; yêu cầu collect/search có thể chọn DB riêng.
+Giao diện có ba trang dùng chung bố cục, nút (chính/phụ/nhẹ), thông báo, trạng thái
+rỗng/đang tải và thuật ngữ tiếng Việt: Tìm kiếm, Thu thập và Thư viện. Việc chính nằm
+ngay đầu trang; tùy chọn CLI nằm trong mục thu gọn **Tùy chọn nâng cao**, chia nhóm
+theo mục đích và tự ẩn nhóm không áp dụng cho cách tìm hiện tại. Thu thập có hàng
+đợi/lịch sử/hủy/chạy lại, tiến độ, lỗi ngay trên thẻ lượt và tải JSON kết quả.
+Thư viện đọc DB mặc định; yêu cầu collect/search có thể chọn DB riêng. Giao diện chỉ
+dùng một thuật ngữ cho nội dung lời thoại là “transcript”; “Phụ đề YouTube” và “Tạo
+từ audio” là hai nguồn của nó.
 
-- Search chọn hybrid (mặc định, bật sẵn Cross-Encoder rerank và có nút tắt) /
-  semantic (Vector) / keyword (BM25) / exact, model và các điều kiện chọn video.
-  Mặc định 3 đoạn/video, hiển thị timestamp và
-  trích dẫn từng đoạn; ngưỡng cosine dùng cho hybrid và semantic. `--top` tương ứng số video.
-- Collect direct yêu cầu một ngôn ngữ; generate chọn engine/model và tự nhận dạng.
-  Kênh thu toàn tab videos; thử nhanh bằng một URL video.
+- Search chọn Kết hợp (hybrid, mặc định, bật sẵn Cross-Encoder và có nút tắt) /
+  Ngữ nghĩa (semantic, vector) / Từ khóa (keyword, BM25) / Khớp nguyên văn (exact),
+  số video, số đoạn mỗi video (mặc định 3) và các điều kiện chọn video ngay ở
+  biểu mẫu chính. Kết quả hiển thị timestamp (`match_start` khi khớp sâu trong cửa
+  sổ), trích dẫn từng đoạn (chỉ hiện “Xem thêm” khi đoạn dài) và mục “Thông số xếp
+  hạng”. Mục **Tùy chọn nâng cao** gồm các nhóm: mô hình ngữ nghĩa (mô hình, thiết
+  bị, kích thước lô, ngưỡng cosine, chỉ dùng mô hình đã tải), xếp hạng lại
+  (`reranker` mmarco/bge-m3, `rerank_top`, `min_rerank_score`), cửa sổ transcript
+  (`window_seconds`/`stride_seconds`) và tệp dữ liệu. `--top` tương ứng số video.
+- Collect direct yêu cầu một ngôn ngữ; generate chọn bộ nhận dạng (Whisper)/mô hình
+  và tự nhận dạng. “Lấy lại transcript đã có”, thiết bị, cookie và DB nằm trong
+  **Tùy chọn nâng cao**. Kênh thu toàn tab video; thử nhanh bằng một URL video.
+- Danh sách lượt thu thập hiển thị lỗi của lượt thất bại; “Xem chi tiết” cuộn tới
+  khung chi tiết và diễn biến.
 
 Khối **Điều kiện chọn video** không yêu cầu viết mã hay SQL:
 
@@ -37,7 +50,7 @@ Khối **Điều kiện chọn video** không yêu cầu viết mã hay SQL:
   chọn ngôn ngữ khác; xóa hết để chọn mọi video/ngôn ngữ/nguồn. Điều kiện hoặc nhóm
   lồng chưa hoàn chỉnh sẽ chặn tìm kiếm, không âm thầm mở rộng phạm vi.
 
-Model, cách tìm, số video và số đoạn vẫn áp dụng. Các tùy chọn model/đường dẫn nằm
+Cách tìm, số video và số đoạn vẫn áp dụng. Các tùy chọn model/đường dẫn nằm
 trong **Tùy chọn nâng cao**.
 
 Schema đầy đủ tại `/openapi.json`. POST cần `X-YT-Request: 1` và Origin cùng ứng
@@ -45,13 +58,24 @@ dụng nếu được gửi; UI đã cung cấp.
 
 | Route | Chức năng |
 | --- | --- |
-| `/api/search` | query, bộ lọc hoặc `where`, `mode=hybrid|semantic|keyword|exact`, `rerank`, `moments_per_video` số nguyên dương (mặc định 3); kết quả nhóm `moments` theo video |
+| `/api/search` | query, bộ lọc hoặc `where`, `mode=hybrid|semantic|keyword|exact`, `rerank`, `reranker=mmarco|bge-m3`, `rerank_top`, `min_rerank_score`, `window_seconds`, `stride_seconds`, `moments_per_video` (mặc định 3); phản hồi kèm `reranker` và kết quả nhóm `moments` (có `match_start` nếu có) |
 | `/api/collections` | collect và danh sách tác vụ |
 | `/api/library`, `/api/videos` | thống kê/thư viện/video |
 | `/api/logs`, `/api/logs/download` | tail theo cursor/mức/job và tải snapshot log hiện tại |
 
+Chỉ định `reranker` khác mặc định (`mmarco`) cùng `rerank=false` hoặc mode không
+phải hybrid trả 400/422 thay vì bị bỏ qua. `search_db` phải là file cache riêng:
+API trả 400 và không ghi gì nếu file đó đã có bảng của DB transcript
+(channels/videos/transcripts/transcript_parts) hoặc là DB của một collection đã
+nhận. Hai lượt search đồng thời: lượt sau nhận 409 “đang có lượt tìm kiếm khác
+chạy”; 409 “đang có tác vụ tạo transcript (generate) giữ GPU/mô hình” khi
+generate đang giữ khóa.
+
 Search nhận `video_ids` list hoặc null: null là tất cả, list rỗng không video nào.
-Link mở đầu cửa sổ, điểm không là xác suất đúng. Quy tắc chọn transcript và xếp hạng nằm trong
+Đổi `rerank_top`/`min_rerank_score` không khởi động lại search worker; đổi
+`reranker`/`window_seconds`/`stride_seconds` sẽ cấu hình lại session. Link ưu tiên
+mở tại `match_start` (preroll 3 giây trước segment khớp nhất trong cửa sổ) hoặc đầu
+cửa sổ; điểm không là xác suất đúng. Quy tắc chọn transcript và xếp hạng nằm trong
 [ARCHITECTURE.md](../ARCHITECTURE.md#lọc-video-và-search).
 
 Ví dụ body POST `/api/search` dùng biểu thức:

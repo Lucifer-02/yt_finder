@@ -53,6 +53,10 @@ uv run --locked yt search --interactive --offline
 | `--mode keyword`                | BM25 trên transcript+tiêu đề, đủ các từ; `"cụm từ"` giữ thứ tự; không tải model          |
 | `--mode exact`                  | Khớp chuỗi con nguyên văn (giữ dấu tiếng Việt & dấu câu như `C++`), không phân biệt hoa/thường |
 | `--rerank` / `--no-rerank`      | Bật/tắt sắp xếp lại bằng Cross-Encoder trong `hybrid` (mặc định bật)                     |
+| `--reranker`                    | Mô hình rerank trong `hybrid`: `mmarco` (mặc định) hoặc `bge-m3`                         |
+| `--rerank-top`                  | Số ứng viên đưa vào Cross-Encoder rerank (mặc định 40)                                   |
+| `--min-rerank-score`            | Ngưỡng điểm rerank tối thiểu (chỉ dùng cho `hybrid` khi bật rerank)                      |
+| `--window-seconds` / `--stride-seconds` | Độ dài và bước nhảy cửa sổ transcript tính bằng giây (mặc định 60 / 30, `stride <= window`) |
 | `--model`                       | minilm, e5-small, qwen3, jina-v5, embeddinggemma                                         |
 | `--language vi`                 | Mặc định tiếng Việt, gồm biến thể vùng; mỗi video dùng một transcript              |
 | `--transcript-source auto`      | YouTube manual → auto_generated → translated → unknown → Whisper                   |
@@ -70,16 +74,19 @@ generate hợp lệ. `channel` trong biểu thức là tên hiển thị; `chann
 JSON và `/settings` phản ánh WHERE đang dùng.
 
 Các đoạn xếp theo độ liên quan, mỗi đoạn có timestamp và trích dẫn riêng; khi
-chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Link mở đầu cửa sổ khoảng 60 giây,
-có thể sớm hơn đúng câu. JSON nhóm `moments` trong video, trường cũ ở cấp video là
+chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Khi tìm qua `videos`, link ưu tiên
+mở tại `match_start` (preroll 3 giây trước segment khớp nhất trong cửa sổ) thay vì
+chỉ đầu cửa sổ. JSON nhóm `moments` trong video, trường cũ ở cấp video là
 đoạn tốt nhất. Search tìm đoạn liên quan, chưa tổng hợp câu trả lời.
 
-Keyword bỏ dấu tiếng Việt/chữ hoa/dấu câu; không là khớp chuỗi nguyên văn.
+Keyword ưu tiên khớp đúng dấu tiếng Việt và vẫn hỗ trợ không dấu (bỏ phân biệt
+hoa/thường và dấu câu); không là khớp chuỗi nguyên văn.
 Ngữ nghĩa (và nhánh dense của `hybrid`) ghép tiêu đề video vào cửa sổ và chia đủ nội
 dung theo giới hạn tokenizer; `--batch-size` mặc định 16, `--device cpu|cuda` chọn
-thiết bị. `--min-similarity` dùng cho `hybrid` và `semantic`, cần hiệu chỉnh riêng từng
-model; chưa có ngưỡng mặc định nên câu ngoài kho vẫn có thể nhận kết quả. Điểm không là
-xác suất đúng và không so trực tiếp giữa model/chế độ.
+thiết bị. `--min-similarity` (cho `hybrid`/`semantic`) và `--min-rerank-score` (cho
+`hybrid` có rerank) cần hiệu chỉnh riêng từng model; chưa có ngưỡng mặc định nên câu
+ngoài kho vẫn có thể nhận kết quả. Điểm không là xác suất đúng và không so trực tiếp
+giữa model/chế độ.
 
 Interactive giữ model/ma trận và cập nhật khi collector commit. `/show N` xem đủ
 các đoạn của video N, `/show N M` xem đoạn M, `/results` xem lại, `/top N` và
@@ -139,8 +146,8 @@ Quy trình đánh giá offline nằm ở [`src/yt_workflows`](WORKFLOWS.md); cá
 | Thư mục audio tạm                                 | `TMPDIR`                            |
 | `data/logs/cli.jsonl`, `data/logs/web.jsonl`      | `--log-file`, console `--log-level` |
 
-Search chỉ đọc input v2, không tự migrate. Collector migrate v1 đã biết nguyên tử;
-không đoán/xóa schema khác. Input/cache/state/log/report được bảo vệ alias và
+Search chỉ đọc input v2, không tự migrate. Collector cũng chỉ mở v2: DB v1/schema
+khác bị từ chối nguyên trạng, không migrate/xóa. Input/cache/state/log/report được bảo vệ alias và
 sidecars SQLite. Không tự xóa model, cache hoặc dữ liệu để chữa lỗi. File log
 DEBUG xoay ở 5 MiB + 3 backups; không log query/transcript/credential đầy đủ.
 

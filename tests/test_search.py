@@ -13,10 +13,16 @@ import numpy as np
 
 from tests.fakes import FakeTokenizer, fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
-from video_search.cache import EmbeddingStore, tokens
+from video_search.cache import (
+    EmbeddingStore,
+    clean_description,
+    tokenize_window,
+)
+from video_search.config import SearchConfig
 from video_search.corpus import Corpus, Window
+from video_search.documents import TranscriptSegment, VideoTranscript
 from video_search.filtering import VideoFilter
-from video_search.models import DEFAULT_RERANKER, RetrievalModel, split_texts
+from video_search.models import DEFAULT_RERANKER, RERANKERS, RetrievalModel, split_texts
 from video_search.search import SearchEngine, exact_scores, lexical_scores
 from yt_cli.search import main as search_main
 from yt_workflows.evaluation import (
@@ -28,12 +34,13 @@ from yt_workflows.evaluation import (
 )
 
 
-def window(text, video="v", start=0, title="") -> Window:
+def window(text, video="v", start=0, title="", description="") -> Window:
     return {
         "video_id": video,
         "channel_id": "c",
         "channel_title": "channel",
         "title": title,
+        "description": description,
         "transcript_source": "youtube",
         "source_mode": "manual",
         "language": "vi",
@@ -315,16 +322,18 @@ class SearchTests(unittest.TestCase):
         docs = [window("hố đen", "a"), window("cooking", "b")]
         self.cache.lexical_scores("ho den", docs)
         original_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows").fetchall()
+            self.cache.db.execute("SELECT key, id FROM lexical_rows_v4").fetchall()
         )
-        with patch("video_search.cache.tokens", wraps=tokens) as tokenize:
+        with patch(
+            "video_search.cache.tokenize_window", wraps=tokenize_window
+        ) as tokenize:
             result = self.cache.lexical_scores(
                 "ho den", [window("new video", "new"), *docs]
             )
-        self.assertEqual(tokenize.call_count, 2)  # query and only the added window
+        self.assertEqual(tokenize.call_count, 1)  # only the added window is indexed
         self.assertGreater(result[1], result[0])
         updated_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows").fetchall()
+            self.cache.db.execute("SELECT key, id FROM lexical_rows_v4").fetchall()
         )
         for key, row_id in original_rows.items():
             self.assertEqual(updated_rows[key], row_id)
@@ -607,6 +616,27 @@ class SearchTests(unittest.TestCase):
                         f"Moments overlap: {m1} and {m2}",
                     )
 
+    def test_non_reranked_video_cannot_outrank_reranked_with_negative_logits(self):
+        docs = [
+            window("keyword query alpha", "v1", start=0),
+            window("keyword query beta", "v2", start=0),
+            window("keyword query gamma", "v3", start=0),
+        ]
+        reranker = Mock()
+        reranker.tokenizer = FakeTokenizer()
+        reranker.predict.side_effect = lambda pairs, **kwargs: np.array(
+            [-5.0] * len(pairs)
+        )
+        setattr(self.module, "CrossEncoder", Mock(return_value=reranker))
+        with patch.dict("sys.modules", {"sentence_transformers": self.module}):
+            engine = SearchEngine(self.cache, mode="hybrid", reranker_name="dummy")
+            # Only top=1 candidate is reranked; the other videos keep positive RRF scores.
+            results = engine.search_windows(
+                "query", docs, top=1, rerank_top=1, moments_per_video=2
+            )
+        self.assertEqual(len(results), 1)
+        self.assertLess(results[0]["rerank_score"], 0)
+
     def test_prepare_windows_cache_signature_invalidates_on_mode_change(self):
         docs = [window("vũ trụ bao la", "v1")]
         with patch.dict("sys.modules", {"sentence_transformers": self.module}):
@@ -621,6 +651,160 @@ class SearchTests(unittest.TestCase):
 
             results = engine.search_windows("vũ trụ", docs)
             self.assertEqual(len(results), 1)
+
+    def test_bm25_v3_prefers_vietnamese_diacritics_title_and_adjacent_bigrams(self):
+        docs = [
+            window("bán nhà mặt tiền", "exact_tone"),
+            window("bạn nhã rất vui", "diff_tone"),
+            window("nấu ăn mỗi ngày", "other"),
+        ]
+        hybrid_scores = self.cache.lexical_scores("bán nhà", docs, keyword_query=False)
+        self.assertGreater(hybrid_scores[0], hybrid_scores[1])
+        self.assertGreater(hybrid_scores[1], 0)
+        self.assertEqual(hybrid_scores[2], 0)
+
+        keyword_scores = self.cache.lexical_scores("bán nhà", docs, keyword_query=True)
+        self.assertGreater(keyword_scores[0], keyword_scores[1])
+        self.assertGreater(keyword_scores[1], 0)
+
+        # Title column outweighs body text column for the same term.
+        title_vs_body = [
+            window("bài giới thiệu chung", "title_hit", title="Kháng insulin"),
+            window("kháng insulin", "body_hit", title="Bài giới thiệu chung"),
+            window("nội dung khác hoàn toàn", "filler", title="Chủ đề khác"),
+        ]
+        tb_scores = self.cache.lexical_scores("kháng insulin", title_vs_body)
+        self.assertGreater(tb_scores[0], tb_scores[1])
+
+        # Adjacent bigram in hybrid mode outranks separated words.
+        bigram_docs = [
+            window("cơ chế kháng insulin ở người lớn", "adjacent"),
+            window("kháng sinh mạnh và đo chỉ số insulin", "separated"),
+            window("nội dung khác về nấu ăn", "noise"),
+        ]
+        bg_scores = self.cache.lexical_scores("kháng insulin", bigram_docs)
+        self.assertGreater(bg_scores[0], bg_scores[1])
+
+    def test_clean_description_and_description_is_not_a_window_lexical_signal(self):
+        cleaned = clean_description(
+            "https://example.com/sponsor\n"
+            "---\n"
+            "Tóm tắt cơ chế kháng insulin và nhịn ăn gián đoạn.\n"
+            "www.youtube.com/channel\n"
+            "#suckhoe #insulin\n"
+        )
+        self.assertEqual(cleaned, "Tóm tắt cơ chế kháng insulin và nhịn ăn gián đoạn.")
+
+        docs: list[Window] = [
+            {
+                **window("đoạn mở đầu không nhắc từ khóa", "with_desc", title="Bài 1"),
+                "description": "Hướng dẫn chi tiết về kháng insulin\nhttps://example.com",
+            },
+            {
+                **window("đoạn mở đầu không nhắc từ khóa", "no_desc", title="Bài 2"),
+                "description": "",
+            },
+        ]
+        # Description is a video-level signal (semantic prior); it never feeds window BM25.
+        self.assertEqual(self.cache.lexical_scores("insulin", docs).tolist(), [0.0, 0.0])
+
+    def test_reranker_alias_min_rerank_score_and_validation(self):
+        self.update("nội dung thử nghiệm")
+        reranker = Mock()
+        reranker.tokenizer = FakeTokenizer()
+        reranker.predict.side_effect = lambda pairs, **kwargs: np.array([-2.5] * len(pairs))
+        factory = Mock(return_value=reranker)
+        setattr(self.module, "CrossEncoder", factory)
+        with patch.dict("sys.modules", {"sentence_transformers": self.module}):
+            engine = SearchEngine(
+                self.cache, mode="hybrid", reranker_name="bge-m3"
+            )
+            self.assertEqual(engine.reranker_name, RERANKERS["bge-m3"])
+            self.assertEqual(
+                engine.search("ngoài kho", self.videos(), min_rerank_score=0.0), []
+            )
+            self.assertEqual(
+                len(engine.search("ngoài kho", self.videos(), min_rerank_score=-3.0)), 1
+            )
+        factory.assert_called_once_with(
+            RERANKERS["bge-m3"], device=None, max_length=512
+        )
+
+        no_rerank = SearchEngine(self.cache, mode="hybrid", reranker_name=None)
+        with self.assertRaisesRegex(ValueError, "rerank"):
+            no_rerank.search("query", self.videos(), min_rerank_score=0.0)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            SearchEngine(self.cache, mode="hybrid", reranker_name="mmarco").search(
+                "query", self.videos(), min_rerank_score=float("nan")
+            )
+        with self.assertRaisesRegex(ValueError, "hybrid"):
+            SearchConfig(mode="semantic", reranker="bge-m3").validate()
+        with self.assertRaisesRegex(ValueError, "stride"):
+            SearchConfig(window_seconds=20, stride_seconds=30).validate()
+
+    def test_timestamp_refinement_and_configurable_window_size(self):
+        video = VideoTranscript(
+            video_id="vid-refine",
+            channel_id="c",
+            channel_title="channel",
+            title="Chủ đề sức khỏe",
+            description="",
+            transcript_source="youtube",
+            source_mode="manual",
+            language="vi",
+            transcript_config="",
+            segments=(
+                TranscriptSegment("chào mừng các bạn quay lại kênh", 0.0, 10.0),
+                TranscriptSegment("hôm nay trời rất đẹp và mát mẻ", 12.0, 10.0),
+                TranscriptSegment("phần quan trọng về kháng insulin bắt đầu đây", 25.0, 12.0),
+            ),
+        )
+        engine = SearchEngine(self.cache, mode="keyword")
+        results = engine.search("kháng insulin", [video])
+        self.assertEqual(len(results), 1)
+        moment = results[0]["moments"][0]
+        self.assertEqual(moment["start"], 0.0)
+        self.assertEqual(moment["match_start"], 22.0)
+        self.assertEqual(
+            moment["url"], "https://www.youtube.com/watch?v=vid-refine&t=22s"
+        )
+        self.assertEqual(results[0]["url"], moment["url"])
+        self.assertEqual(results[0]["match_start"], 22.0)
+
+        short_engine = SearchEngine(
+            self.cache, mode="keyword", window_seconds=20.0, stride_seconds=10.0
+        )
+        short_results = short_engine.search("kháng insulin", [video])
+        self.assertEqual(short_results[0]["start"], 25.0)
+
+    def test_hybrid_multi_moment_corroboration_ranks_deep_video_higher(self):
+        reranker = Mock()
+        reranker.tokenizer = FakeTokenizer()
+        scores_by_text = {
+            "single hit": 3.02,
+            "deep part one": 3.00,
+            "deep part two": 2.80,
+            "deep part three": 2.60,
+        }
+        reranker.predict.side_effect = lambda pairs, **kwargs: np.array(
+            [scores_by_text.get(p[1].split("\n")[-1], -1.0) for p in pairs],
+            dtype=np.float32,
+        )
+        setattr(self.module, "CrossEncoder", Mock(return_value=reranker))
+        docs = [
+            window("single hit", "shallow", start=0),
+            window("deep part one", "deep", start=0),
+            window("deep part two", "deep", start=120),
+            window("deep part three", "deep", start=240),
+        ]
+        with patch.dict("sys.modules", {"sentence_transformers": self.module}):
+            engine = SearchEngine(
+                self.cache, mode="hybrid", reranker_name="mmarco"
+            )
+            results = engine.search_windows(
+                "query", docs, top=2, moments_per_video=3
+            )
+        self.assertEqual([r["video_id"] for r in results], ["deep", "shallow"])
 
 
 if __name__ == "__main__":

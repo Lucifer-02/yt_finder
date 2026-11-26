@@ -1,11 +1,12 @@
 import argparse
 import json
+import math
 import os
 import sqlite3
 import sys
 
 from video_search.config import DATA_DIR, SearchConfig
-from video_search.models import DEFAULT_RERANKER, MODELS
+from video_search.models import MODELS, RERANKERS, resolve_reranker
 from video_search.search import result_moments
 
 from .arguments import positive
@@ -95,6 +96,36 @@ def parser():
         help="rerank top hybrid candidates with Cross-Encoder (default: on for hybrid)",
     )
     p.add_argument(
+        "--reranker",
+        choices=list(RERANKERS),
+        default="mmarco",
+        help="Cross-Encoder reranker model for hybrid mode (default: mmarco)",
+    )
+    p.add_argument(
+        "--rerank-top",
+        type=positive,
+        default=40,
+        help="number of hybrid candidates scored by Cross-Encoder (default: 40)",
+    )
+    p.add_argument(
+        "--min-rerank-score",
+        type=float,
+        default=None,
+        help="minimum Cross-Encoder rerank score cutoff (only when reranking in hybrid mode)",
+    )
+    p.add_argument(
+        "--window-seconds",
+        type=float,
+        default=60.0,
+        help="transcript window length in seconds (default: 60.0)",
+    )
+    p.add_argument(
+        "--stride-seconds",
+        type=float,
+        default=30.0,
+        help="transcript window stride in seconds (default: 30.0)",
+    )
+    p.add_argument(
         "--min-similarity",
         type=float,
         help="optional model-specific cosine cutoff; requires calibration",
@@ -151,8 +182,13 @@ def _run(args):
             raise ValueError(
                 "--min-similarity only applies to hybrid and semantic (vector) modes."
             )
-        if args.mode != "hybrid" and args.rerank is True:
-            raise ValueError("--rerank only applies to hybrid mode.")
+        if args.min_rerank_score is not None:
+            if not math.isfinite(args.min_rerank_score):
+                raise ValueError("--min-rerank-score must be a finite number.")
+            if args.mode != "hybrid" or args.rerank is False:
+                raise ValueError(
+                    "--min-rerank-score requires hybrid mode with reranking enabled."
+                )
         config = SearchConfig(
             db=args.db,
             search_db=args.search_db,
@@ -168,6 +204,10 @@ def _run(args):
             device=args.device,
             mode=args.mode,
             rerank=args.rerank,
+            reranker=args.reranker,
+            rerank_top=args.rerank_top,
+            window_seconds=args.window_seconds,
+            stride_seconds=args.stride_seconds,
             where=args.where,
         )
         with SearchSession(config, on_progress=print_progress) as session:
@@ -189,6 +229,8 @@ def _run(args):
                     args.top,
                     args.min_similarity,
                     moments_per_video=args.moments_per_video,
+                    rerank_top=args.rerank_top,
+                    min_rerank_score=args.min_rerank_score,
                 )
                 print_results(results, args, session.channel_id, query)
                 if not args.interactive:
@@ -206,6 +248,7 @@ def print_results(results, args, channel_id, query):
     if args.json:
         where = getattr(args, "where", None)
         metadata = {"where": where} if where is not None else {}
+        reranker_key = getattr(args, "reranker", "mmarco")
         print(
             json.dumps(
                 {
@@ -217,7 +260,7 @@ def print_results(results, args, channel_id, query):
                     "model": MODELS[args.model]
                     if args.mode in {"hybrid", "semantic"}
                     else None,
-                    "reranker": DEFAULT_RERANKER
+                    "reranker": resolve_reranker(reranker_key)
                     if (args.mode == "hybrid" and args.rerank is not False)
                     else None,
                     "transcript_source": None
@@ -249,8 +292,14 @@ def print_results(results, args, channel_id, query):
                 )
             )
             for index, moment in enumerate(result_moments(result), 1):
+                match_start = moment.get("match_start")
+                match_note = (
+                    f" · mở từ {timestamp(match_start)}"
+                    if match_start is not None
+                    else ""
+                )
                 print(
-                    f"Đoạn {index} · phút {timestamp(moment['start'])}–{timestamp(moment['end'])}"
+                    f"Đoạn {index} · phút {timestamp(moment['start'])}–{timestamp(moment['end'])}{match_note}"
                 )
                 print(f"{moment['url']}\n{display_text(moment['text'])}")
 

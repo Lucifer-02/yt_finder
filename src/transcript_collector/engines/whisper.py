@@ -109,7 +109,11 @@ class WhisperEngine:
             for part in parts:
                 if part.text.strip():
                     segments.append(
-                        Segment(part.text.strip(), part.start, part.end - part.start)
+                        Segment(
+                            part.text.strip(),
+                            part.start,
+                            max(0.0, part.end - part.start),
+                        )
                     )
                 now = perf_counter()
                 if now - last_progress >= 5:

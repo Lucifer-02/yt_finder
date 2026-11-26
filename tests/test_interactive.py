@@ -170,6 +170,59 @@ class InteractiveTests(unittest.TestCase):
         self.assertNotIn("\r", output)
         self.assertIn("PHẦN CUỐI.", output)
 
+    def test_result_uses_match_start_label_matching_url(self):
+        item = result()
+        item["match_start"] = 182.0
+        item["url"] = "https://www.youtube.com/watch?v=video&t=182s"
+        engine = Mock(spec=SearchEngine)
+        engine.search.return_value = [item]
+        output, _ = self.run_session(engine, ["find", "/quit"])
+        self.assertIn("Đoạn 1 · 2:30–3:30", output)
+        self.assertIn(
+            "Xem từ 3:02: https://www.youtube.com/watch?v=video&t=182s", output
+        )
+
+    def test_settings_and_search_forward_non_default_rerank_and_window_options(self):
+        engine = Mock(spec=SearchEngine)
+        engine.search.return_value = []
+        args = parser().parse_args(
+            [
+                "--interactive",
+                "--mode",
+                "hybrid",
+                "--reranker",
+                "bge-m3",
+                "--rerank-top",
+                "25",
+                "--min-rerank-score",
+                "0.35",
+                "--window-seconds",
+                "45",
+                "--stride-seconds",
+                "15",
+            ]
+        )
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["find", "/quit"]),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            run_interactive(engine, args)
+        text = output.getvalue()
+        self.assertIn("Rerank: bật (bge-m3)", text)
+        self.assertIn("rerank-top: 25", text)
+        self.assertIn("Điểm rerank tối thiểu: 0.35", text)
+        self.assertIn("Cửa sổ: 45s / bước trượt: 15s", text)
+        engine.search.assert_called_once_with(
+            "find",
+            5,
+            None,
+            moments_per_video=3,
+            rerank_top=25,
+            min_rerank_score=0.35,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

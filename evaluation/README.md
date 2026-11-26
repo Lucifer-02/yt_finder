@@ -41,18 +41,36 @@ chỉ rõ language/source_mode; source chỉ youtube/generate, không ghép bằ
 khác phiên bản transcript. Công cụ kiểm tra evidence và báo nếu transcript đổi.
 
 Để dùng lại snapshot, đặt `corpus_file="data/evaluation/gpu-2048.corpus.jsonl"`
-trong request; `rerank=True` bật Cross-Encoder và `offline=True` chỉ dùng model
+trong request; `rerank=True` bật Cross-Encoder (có thể chọn `reranker="mmarco"` hoặc
+`"bge-m3"`, `rerank_top`, `min_rerank_score`) và `offline=True` chỉ dùng model
 đã có trên máy.
 
 ## Thuật toán và diễn giải
 
-Đánh giá snapshot dùng hybrid embedding+BM25/RRF và rerank tùy chọn.
-Eval mặc định **một cửa sổ/video**, không là phép đo tính năng nhiều đoạn mặc định
-3/video của search.
+Đánh giá snapshot dùng hybrid embedding+BM25/RRF và rerank tùy chọn, đi qua cùng
+đường xếp hạng với search: `moments_per_video` mặc định 3 (như production; đổi bằng
+`EvaluationRequest.moments_per_video`), nên xếp hạng video có corroboration nhiều
+đoạn, `--top` tính video, và description prior cấp video chạy nếu snapshot có
+`description`. Mỗi report (`report_version: 2`) có khối `ranking_path` ghi rõ phần
+đã đo và chưa đo; không diễn giải số cũ (một đoạn/video) cùng số mới.
+
+Chưa khớp production, luôn ghi trong `ranking_path`:
+
+- `match_start_refinement` (`t=` theo segment): snapshot chỉ có cửa sổ đã đông lạnh,
+  không có segment, nên bước này không chạy (`not_measured`). Metric dùng
+  `start`/`end` của cửa sổ nên không bị ảnh hưởng, nhưng URL `t=` không được kiểm.
+- `description_prior.status`: `active` (mọi video có mô tả), `partial`,
+  `unavailable_all_descriptions_empty` hoặc `unavailable_snapshot_has_no_description_field`
+  (snapshot cũ không có trường `description`; ranking không có prior, cần tạo lại
+  snapshot để đo). Kèm số video và số video có mô tả; cảnh báo log không chứa nội dung.
+- `rerank` mặc định tắt trong `EvaluationRequest` (production mặc định bật mmarco);
+  bật `rerank=True` để so sánh sát production. `window_seconds`/`stride_seconds`
+  là giá trị lúc tạo snapshot, không đổi được khi chạy lại từ `corpus_file`.
 
 - `known_video_hit@5`, MRR/nDCG: tìm lại video tham chiếu trong top; nhãn chưa đầy đủ.
-- `known_moment_hit@5`: giao với bằng chứng ít nhất 10 giây, hoặc nửa độ dài nếu
-  bằng chứng ngắn hơn 20 giây.
+- `known_moment_hit@5`: có ít nhất một đoạn trong các đoạn hiển thị của top video
+  giao với bằng chứng ít nhất 10 giây, hoặc nửa độ dài nếu bằng chứng ngắn hơn
+  20 giây. `known_top_moment_hit@5` chỉ xét đoạn đầu của mỗi video (số đo cũ).
 - `negative_false_return_rate`: tỷ lệ câu ngoài chủ đề vẫn có ứng viên; chưa đặt
   ngưỡng mặc định nên có thể cao. Nhãn âm cũng cần duyệt trước hiệu chỉnh sản phẩm.
 - Mỗi model chạy tiến trình riêng; thời gian chuẩn bị gồm nạp model/chia/cache.

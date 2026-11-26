@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -16,6 +16,10 @@ class Video:
     channel_id: str
     title: str
     description: str = ""
+    # False for metadata from a flat listing (truncated snippet/fallback title):
+    # it never replaces fuller title/description already stored. Excluded from
+    # equality so a Video compares by its identity and content only.
+    complete: bool = field(default=True, compare=False)
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,14 @@ class TranscriptRepository(Protocol):
         language: str | None = None,
         source_mode: str | None = None,
     ) -> bool: ...
-    def has_transcript(self, video_id: str) -> bool: ...
+    def has_transcript(
+        self,
+        video_id: str,
+        *,
+        source: str | None = None,
+        language: str | None = None,
+        source_mode: str | None = None,
+    ) -> bool: ...
     def save_video(
         self,
         video: Video,
@@ -77,4 +88,5 @@ class TranscriptRepository(Protocol):
         *,
         language: str,
         source_mode: str,
+        requested_language: str | None = None,
     ) -> None: ...

@@ -51,6 +51,11 @@ def video_url(value: str) -> str | None:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+def track_language(key: str) -> str:
+    """Language code of a yt-dlp subtitle key, without `.<id>` or `-orig`."""
+    return key.split(".", 1)[0].removesuffix("-orig")
+
+
 def check_video_ready(info: Mapping[str, Any], video_id: str) -> None:
     if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
         raise VideoNotReady(
@@ -279,6 +284,7 @@ class YouTube:
                 channel.id,
                 e.get("title") or e["id"],
                 e.get("description") or "",
+                complete=False,
             )
             for e in self._entries(channel.url + "/videos")
         ]
@@ -394,13 +400,12 @@ class YouTube:
                         for key in sorted(
                             tracks,
                             key=lambda key: (
-                                key.removesuffix("-orig").casefold()
-                                != requested_language,
+                                track_language(key).casefold() != requested_language,
                                 key.casefold() != requested_language,
                                 key,
                             ),
                         ):
-                            original_language = key.removesuffix("-orig")
+                            original_language = track_language(key)
                             for track in tracks[key]:
                                 if track.get("ext") != "json3":
                                     continue
@@ -438,16 +443,11 @@ class YouTube:
                                     with ydl.urlopen(track["url"]) as response:
                                         data = json.loads(response.read().decode("utf-8"))
                                     segments = parse_json3(data)
-                                except SourceBlocked:
-                                    raise
-                                except (
-                                    CaptionsUnavailable,
-                                    SourceError,
-                                    OSError,
-                                    ValueError,
-                                    TypeError,
-                                    json.JSONDecodeError,
-                                ):
+                                except CaptionsUnavailable:
+                                    # Only a genuinely empty track falls through. Transport,
+                                    # parse and blocked errors propagate to the outer handler
+                                    # (SourceError/SourceBlocked) so the video fails, the old
+                                    # transcript is kept and the next run retries the track.
                                     continue
                                 self.transcript_mode = (
                                     "translated"

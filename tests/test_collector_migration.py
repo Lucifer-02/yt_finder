@@ -1,4 +1,4 @@
-"""Migrate only the known collector schema, retaining transcript contents."""
+"""Collector opens only schema v2; older or unknown schemas are rejected untouched."""
 
 import contextlib
 import sqlite3
@@ -16,7 +16,7 @@ class MigrationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "results.sqlite3"
 
-    def v1(self, orphan=False):
+    def v1(self):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             db.executescript("""
                 CREATE TABLE channels(id TEXT PRIMARY KEY,title TEXT,url TEXT);
@@ -33,63 +33,20 @@ class MigrationTests(unittest.TestCase):
                 INSERT INTO transcript_parts VALUES('v','vi','whisper',0,2,3,'speech');
                 PRAGMA user_version=1;
             """)
-            if orphan:
-                db.execute(
-                    "INSERT INTO transcript_parts VALUES('absent','vi','youtube',0,0,1,'orphan')"
-                )
-                db.commit()
 
-    def test_migration_preserves_data_and_records_unknown_for_old_youtube(self):
+    def test_v1_rejected_without_migration_or_deletion(self):
         self.v1()
-        with contextlib.closing(TranscriptStore(str(self.path))) as store:
-            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 2)
-            rows = [
-                tuple(r)
-                for r in store.db.execute(
-                    "SELECT source,source_mode,config,updated_at FROM transcripts ORDER BY source"
-                )
-            ]
-            self.assertEqual(
-                rows,
-                [
-                    ("generate", "whisper", "medium", "timestamp"),
-                    ("youtube", "unknown", "vi,en", "timestamp"),
-                ],
-            )
-            parts = [
-                tuple(r)
-                for r in store.db.execute(
-                    "SELECT source,source_mode,start,duration,text FROM transcript_parts ORDER BY source"
-                )
-            ]
-            self.assertEqual(
-                parts,
-                [
-                    ("generate", "whisper", 2, 3, "speech"),
-                    ("youtube", "unknown", 1.5, 2.5, "caption"),
-                ],
-            )
-            self.assertTrue(store.cached("v", "youtube", "", language="vi"))
-            self.assertTrue(
-                store.cached("v", "generate", "medium", source_mode="whisper")
-            )
-            self.assertFalse(
-                store.cached("v", "generate", "medium", source_mode="other-engine")
-            )
-            self.assertEqual(
-                store.db.execute("PRAGMA foreign_key_check").fetchall(), []
-            )
-        with contextlib.closing(TranscriptStore(str(self.path))) as store:
-            self.assertEqual(
-                store.db.execute("SELECT count(*) FROM transcripts").fetchone()[0], 2
-            )
-
-    def test_failed_migration_rolls_back_schema_and_contents(self):
-        self.v1(orphan=True)
         before = self.path.read_bytes()
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(ValueError) as ctx:
             TranscriptStore(str(self.path))
+        self.assertIn("Incompatible collector database", str(ctx.exception))
         self.assertEqual(before, self.path.read_bytes())
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(
+                sorted(r[0] for r in db.execute("SELECT DISTINCT source FROM transcripts")),
+                ["whisper", "youtube"],
+            )
 
     def test_unknown_tables_rejected_without_migration(self):
         self.v1()

@@ -19,6 +19,19 @@ MODELS = {
     "embeddinggemma": "google/embeddinggemma-300m",
 }
 DEFAULT_RERANKER = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+RERANKERS = {
+    "mmarco": DEFAULT_RERANKER,
+    "bge-m3": "BAAI/bge-reranker-v2-m3",
+}
+
+
+def resolve_reranker(name: str | None) -> str | None:
+    if name is None:
+        return None
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+    return RERANKERS.get(cleaned, cleaned)
 
 
 class RetrievalModel:
