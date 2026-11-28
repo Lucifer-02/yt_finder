@@ -123,6 +123,21 @@ runpy.run_module('yt_workflows.eval_worker', run_name='__main__')
                 runner=runner,
             )
 
+    def test_reranker_choice_is_validated_and_forwarded_to_workers(self):
+        self.assertEqual(self.request.reranker, "mmarco")
+        seen = []
+
+        def runner(request, model, snapshot, target, progress):
+            seen.append(asdict(request)["reranker"])
+            report = {"model": model, "metrics": {"positive_queries": 0}}
+            target.write_text(json.dumps(report))
+            return report
+
+        run_evaluation(replace(self.request, reranker="vi", rerank=True), runner=runner)
+        self.assertEqual(seen, ["vi", "vi"])
+        with self.assertRaisesRegex(ValueError, "reranker"):
+            run_evaluation(replace(self.request, reranker="nope"), runner=runner)
+
     def test_output_hardlink_alias_is_rejected_before_any_write(self):
         target = self.root / "report-minilm.json"
         os.link(self.dataset, target)

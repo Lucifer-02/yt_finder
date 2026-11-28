@@ -22,6 +22,7 @@ from transcript_collector.events import EventDeliveryError
 from transcript_collector.store import TranscriptStore
 from video_search.config import SearchConfig
 from video_search.models import DEFAULT_RERANKER
+from video_search.search import _raw_logits
 from yt_cli.collector_runtime import collect
 from yt_cli.search_session import SearchSession
 
@@ -239,7 +240,10 @@ class SearchSessionTests(unittest.TestCase):
                     session.search("initial")
                 if rerank is None:
                     self.reranker_loader.assert_called_once_with(
-                        DEFAULT_RERANKER, device=None, max_length=512
+                        DEFAULT_RERANKER,
+                        device=None,
+                        max_length=512,
+                        activation_fn=_raw_logits,
                     )
                 else:
                     self.reranker_loader.assert_not_called()

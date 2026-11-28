@@ -64,6 +64,11 @@ def embedding_text(passage: Mapping[str, Any]) -> str:
 
 
 FOCUS_SPAN_SECONDS = 15.0
+
+
+def _raw_logits(logits):
+    """Order-preserving Cross-Encoder activation that keeps logits distinct."""
+    return logits
 _Span = tuple[float, str]
 
 
@@ -629,8 +634,12 @@ class SearchEngine:
                 self.device or "auto",
                 extra={"phase": "reranker_load"},
             )
+            # Raw logits: sigmoid saturates to 1.0 for large-logit rerankers, creating ties.
             self.reranker = CrossEncoder(
-                self.reranker_name, device=self.device, max_length=512
+                self.reranker_name,
+                device=self.device,
+                max_length=512,
+                activation_fn=_raw_logits,
             )
         candidates = []
         counts: dict[str, int] = {}

@@ -283,7 +283,8 @@ cache liên quan; không tự xóa cache/model để chữa lỗi.
 
 Đánh giá giữ nguyên snapshot metadata v2 cho mọi model qua `prepare_windows`/
 `search_windows`, mặc định một đoạn/video. Rerank chia theo ngân sách token cặp
-query/document. Nhãn chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
+query/document; Cross-Encoder trả logit thô (`rerank_score` không là xác suất). Đánh
+giá chọn reranker qua registry `RERANKERS` (mặc định mmarco). Nhãn chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
 lượng toàn kho. Xem [evaluation/README.md](evaluation/README.md) cho metric và cách chạy.
 
 ## Web, tiến trình và nhật ký

@@ -21,8 +21,8 @@ import numpy as np
 from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus, Window, validate_filters
 from video_search.models import (
-    DEFAULT_RERANKER,
     MODELS,
+    RERANKERS,
 )
 from video_search.search import SearchEngine
 
@@ -216,7 +216,7 @@ def run_model(args, on_progress=None):
             mode="hybrid",
             batch_size=args.batch_size,
             device=args.device,
-            reranker_name=DEFAULT_RERANKER if args.rerank else None,
+            reranker_name=RERANKERS[args.reranker] if args.rerank else None,
         )
         engine.prepare_windows(passages)
         search_query = partial(engine.search_windows, passages=passages)
@@ -258,7 +258,7 @@ def run_model(args, on_progress=None):
                 name: importlib.metadata.version(name)
                 for name in ("sentence-transformers", "transformers", "torch", "numpy")
             },
-            "reranker": DEFAULT_RERANKER if args.rerank else None,
+            "reranker": RERANKERS[args.reranker] if args.rerank else None,
             "device": args.device,
             "batch_size": args.batch_size,
             "language": args.language,
@@ -308,6 +308,8 @@ def _validate(request: EvaluationRequest) -> None:
         raise ValueError("Choose one or more distinct evaluation models.")
     if any(name not in MODELS for name in request.models):
         raise ValueError("Unknown evaluation model.")
+    if request.reranker not in RERANKERS:
+        raise ValueError("Unknown evaluation reranker.")
 
 
 def run_isolated_model(

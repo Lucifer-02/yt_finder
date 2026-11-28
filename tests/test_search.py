@@ -17,7 +17,13 @@ from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus, Window
 from video_search.filtering import VideoFilter
 from video_search.lexical import folded_tokens
-from video_search.models import DEFAULT_RERANKER, RetrievalModel, split_texts
+from video_search.models import (
+    DEFAULT_RERANKER,
+    MODELS,
+    RERANKERS,
+    RetrievalModel,
+    split_texts,
+)
 from video_search.search import SearchEngine, exact_scores, lexical_scores
 from yt_cli.search import main as search_main
 from yt_workflows.evaluation import (
@@ -314,6 +320,17 @@ class SearchTests(unittest.TestCase):
                 len(self.model.tokenizer.encode("passage: " + s)) <= 128 for s in chunks
             )
         )
+
+    def test_registry_models_without_documented_prefixes_get_none(self):
+        # halong is e5-derived but its card encodes without prefixes.
+        self.assertEqual(RERANKERS["mmarco"], DEFAULT_RERANKER)
+        with patch.dict("sys.modules", {"sentence_transformers": self.module}):
+            for key in ("bge-m3", "vi-embedding", "halong"):
+                with self.subTest(model=key):
+                    adapter = RetrievalModel(key)
+                    self.assertEqual(self.loader.call_args.args[0], MODELS[key])
+                    self.assertEqual(adapter.document_prompt, "")
+                    self.assertEqual(adapter.query_prompt, "")
 
     def test_incremental_index_keeps_existing_rows_when_a_video_is_inserted(self):
         docs = [window("hố đen", "a"), window("cooking", "b")]

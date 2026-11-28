@@ -44,6 +44,13 @@ khác phiên bản transcript. Công cụ kiểm tra evidence và báo nếu tra
 trong request; `rerank=True` bật Cross-Encoder và `offline=True` chỉ dùng model
 đã có trên máy.
 
+`models` nhận khóa trong `video_search.models.MODELS`: `minilm`, `e5-small`, `qwen3`,
+`jina-v5`, `embeddinggemma`, `bge-m3`, `vi-embedding` (AITeamVN), `halong` (gốc e5 nhưng
+không dùng prefix). `reranker` (khi `rerank=True`) nhận `mmarco` (mặc định), `bge-m3`
+(bge-reranker-v2-m3) hoặc `vi` (AITeamVN/Vietnamese_Reranker); report ghi id HF đã chọn.
+Mọi model bị giới hạn 512 token; Cross-Encoder trả logit thô (không sigmoid) để
+reranker logit lớn không bão hòa thành điểm bằng nhau.
+
 ## Thuật toán và diễn giải
 
 Đánh giá snapshot dùng hybrid embedding+BM25/RRF và rerank tùy chọn.
@@ -76,4 +83,9 @@ Cấu hình model tham chiếu: [MiniLM/token budget](https://huggingface.co/sen
 [E5/prefix](https://huggingface.co/intfloat/multilingual-e5-small),
 [Qwen3](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B),
 [Jina v5](https://huggingface.co/jinaai/jina-embeddings-v5-text-small-retrieval),
-[mMARCO reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1).
+[mMARCO reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1),
+[BGE-M3](https://huggingface.co/BAAI/bge-m3),
+[Vietnamese_Embedding](https://huggingface.co/AITeamVN/Vietnamese_Embedding),
+[Halong](https://huggingface.co/hiieu/halong_embedding),
+[bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3),
+[Vietnamese_Reranker](https://huggingface.co/AITeamVN/Vietnamese_Reranker).

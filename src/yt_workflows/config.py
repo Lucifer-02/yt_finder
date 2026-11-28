@@ -24,6 +24,7 @@ class EvaluationRequest:
     device: str = "cpu"
     rerank: bool = False
     rerank_top: int = 40
+    reranker: str = "mmarco"
     min_similarity: float | None = None
     offline: bool = False
     output: str = str(DATA_DIR / "evaluation/report.json")
