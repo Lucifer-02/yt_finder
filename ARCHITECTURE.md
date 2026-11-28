@@ -238,7 +238,7 @@ mất phần cuối. Prefix query/document theo model. Batch mặc định 16.
 
 | Chế độ | Nội dung và điểm |
 | --- | --- |
-| `hybrid` (mặc định) | Kết hợp BM25 FTS5 và cosine trên tiêu đề+transcript (MiniLM L12 mặc định) qua RRF, mặc định sắp xếp lại top ứng viên bằng mMARCO mMiniLM Cross-Encoder (`--no-rerank` để tắt) |
+| `hybrid` (mặc định) | Kết hợp BM25 FTS5 và cosine trên tiêu đề+transcript (MiniLM L12 mặc định) qua RRF, mặc định sắp xếp lại top ứng viên bằng Cross-Encoder bge-reranker-v2-m3 (`--no-rerank` để tắt) |
 | `semantic` | Cosine trên tiêu đề+transcript (MiniLM L12 mặc định); model khác: e5-small/qwen3/jina-v5/embeddinggemma |
 | `keyword` | BM25 FTS5 trên transcript+tiêu đề, yêu cầu đủ từ; `"cụm từ"` giữ thứ tự từ; không tải model/vector |
 | `exact` | Khớp nguyên văn chuỗi con trên transcript+tiêu đề (giữ dấu tiếng Việt và dấu câu, không phân biệt hoa/thường); không tải model |
@@ -284,7 +284,7 @@ cache liên quan; không tự xóa cache/model để chữa lỗi.
 Đánh giá giữ nguyên snapshot metadata v2 cho mọi model qua `prepare_windows`/
 `search_windows`, mặc định một đoạn/video. Rerank chia theo ngân sách token cặp
 query/document; Cross-Encoder trả logit thô (`rerank_score` không là xác suất). Đánh
-giá chọn reranker qua registry `RERANKERS` (mặc định mmarco). Nhãn chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
+giá chọn reranker qua registry `RERANKERS` (mặc định bge-m3). Nhãn chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
 lượng toàn kho. Xem [evaluation/README.md](evaluation/README.md) cho metric và cách chạy.
 
 ## Web, tiến trình và nhật ký

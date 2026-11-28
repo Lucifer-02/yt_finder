@@ -46,8 +46,8 @@ trong request; `rerank=True` bật Cross-Encoder và `offline=True` chỉ dùng 
 
 `models` nhận khóa trong `video_search.models.MODELS`: `minilm`, `e5-small`, `qwen3`,
 `jina-v5`, `embeddinggemma`, `bge-m3`, `vi-embedding` (AITeamVN), `halong` (gốc e5 nhưng
-không dùng prefix). `reranker` (khi `rerank=True`) nhận `mmarco` (mặc định), `bge-m3`
-(bge-reranker-v2-m3) hoặc `vi` (AITeamVN/Vietnamese_Reranker); report ghi id HF đã chọn.
+không dùng prefix). `reranker` (khi `rerank=True`) nhận `bge-m3` (mặc định,
+bge-reranker-v2-m3), `mmarco` hoặc `vi` (AITeamVN/Vietnamese_Reranker); report ghi id HF đã chọn.
 Mọi model bị giới hạn 512 token; Cross-Encoder trả logit thô (không sigmoid) để
 reranker logit lớn không bão hòa thành điểm bằng nhau.
 

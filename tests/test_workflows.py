@@ -124,7 +124,7 @@ runpy.run_module('yt_workflows.eval_worker', run_name='__main__')
             )
 
     def test_reranker_choice_is_validated_and_forwarded_to_workers(self):
-        self.assertEqual(self.request.reranker, "mmarco")
+        self.assertEqual(self.request.reranker, "bge-m3")
         seen = []
 
         def runner(request, model, snapshot, target, progress):

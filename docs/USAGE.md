@@ -50,7 +50,7 @@ uv run --locked yt search --interactive --offline
 
 | Tùy chọn                        | Hành vi                                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------------- |
-| `--mode hybrid`                 | Mặc định: BM25 + vector (MiniLM L12) qua RRF, kèm Cross-Encoder rerank nhẹ               |
+| `--mode hybrid`                 | Mặc định: BM25 + vector (MiniLM L12) qua RRF, kèm rerank bge-reranker-v2-m3 (~6 s/truy vấn trên GPU 4 GB) |
 | `--mode semantic`               | Vector search thuần (MiniLM L12 mặc định, cosine trên tiêu đề+transcript)                |
 | `--mode keyword`                | BM25 trên transcript+tiêu đề, đủ các từ; `"cụm từ"` giữ thứ tự; không tải model          |
 | `--mode exact`                  | Khớp chuỗi con nguyên văn (giữ dấu tiếng Việt & dấu câu như `C++`), không phân biệt hoa/thường |

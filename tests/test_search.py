@@ -323,7 +323,7 @@ class SearchTests(unittest.TestCase):
 
     def test_registry_models_without_documented_prefixes_get_none(self):
         # halong is e5-derived but its card encodes without prefixes.
-        self.assertEqual(RERANKERS["mmarco"], DEFAULT_RERANKER)
+        self.assertEqual(RERANKERS["bge-m3"], DEFAULT_RERANKER)
         with patch.dict("sys.modules", {"sentence_transformers": self.module}):
             for key in ("bge-m3", "vi-embedding", "halong"):
                 with self.subTest(model=key):
