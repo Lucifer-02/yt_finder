@@ -23,6 +23,7 @@ def result() -> SearchResult:
         "transcript_config": "",
         "start": 150.0,
         "end": 210.0,
+        "focus": 165.0,
         "text": "Nội dung transcript. " * 80 + "PHẦN CUỐI.",
         "url": "https://www.youtube.com/watch?v=video&t=150s",
         "score": 0.01,

@@ -2,7 +2,9 @@
 
 import ctypes
 import logging
+import re
 import site
+import unicodedata
 from pathlib import Path
 from time import perf_counter
 
@@ -11,15 +13,51 @@ from ..errors import TranscriptionError
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODEL = "large-v3-turbo"
+DECODE_VERSION = 2
+HALLUCINATION_MARKERS = ("ghiền mì gõ", "la la school", "amara org")
+MIN_COLLAPSED_RUN = 3
+
+
+def _normalize(text: str) -> str:
+    folded = unicodedata.normalize("NFC", text).casefold()
+    return " ".join(re.sub(r"[\W_]+", " ", folded).split())
+
+
+def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int, int]:
+    """Drop known Whisper hallucinations and collapse runs of 3+ identical segments."""
+    markers = tuple(_normalize(marker) for marker in HALLUCINATION_MARKERS)
+    kept: list[Segment] = []
+    dropped = collapsed = 0
+    index = 0
+    items = [(segment, _normalize(segment.text)) for segment in segments]
+    while index < len(items):
+        segment, key = items[index]
+        if any(marker in key for marker in markers):
+            dropped += 1
+            index += 1
+            continue
+        end = index + 1
+        while end < len(items) and items[end][1] == key:
+            end += 1
+        run = end - index
+        if run >= MIN_COLLAPSED_RUN:
+            kept.append(segment)
+            collapsed += run - 1
+        else:
+            kept.extend(item[0] for item in items[index:end])
+        index = end
+    return kept, dropped, collapsed
+
 
 class WhisperEngine:
     name = "whisper"
 
     @property
     def config(self) -> str:
-        return self.model_name
+        return f"{self.model_name};decode={DECODE_VERSION}"
 
-    def __init__(self, model_name="medium", device="auto"):
+    def __init__(self, model_name=DEFAULT_MODEL, device="auto"):
         self.transcript_language = "und"
         self.model_name = model_name
         self.device = device
@@ -98,7 +136,14 @@ class WhisperEngine:
                     self.model_name,
                     extra={"phase": "model_load", "model": self.model_name},
                 )
-            parts, info = self.model.transcribe(str(audio), vad_filter=True)
+            parts, info = self.model.transcribe(
+                str(audio),
+                vad_filter=True,
+                condition_on_previous_text=False,
+                word_timestamps=True,
+                hallucination_silence_threshold=2.0,
+                language_detection_segments=4,
+            )
             logger.info(
                 "Whisper language detected; language=%s",
                 info.language,
@@ -127,6 +172,19 @@ class WhisperEngine:
                         },
                     )
                     last_progress = now
+            segments, dropped_markers, collapsed_repeats = filter_hallucinations(
+                segments
+            )
+            logger.info(
+                "Whisper post-filter; dropped_markers=%d collapsed_repeats=%d",
+                dropped_markers,
+                collapsed_repeats,
+                extra={
+                    "phase": "transcribe",
+                    "dropped_markers": dropped_markers,
+                    "collapsed_repeats": collapsed_repeats,
+                },
+            )
             if not segments:
                 raise TranscriptionError("No speech detected in audio.")
             self.transcript_language = info.language

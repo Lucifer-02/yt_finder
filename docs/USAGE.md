@@ -16,12 +16,14 @@ và không đặt cache model trên tmpfs nhỏ.
 uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode direct --language vi
 uv run --locked yt collect "https://www.youtube.com/@HANDLE" --mode direct --language vi
 uv run --locked yt collect "https://www.youtube.com/playlist?list=PLAYLIST_ID" --mode direct --language en
-uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode generate --engine whisper --engine-model medium
+uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode generate --engine whisper --engine-model large-v3-turbo
 ```
 
 Direct chỉ lấy phụ đề theo **một** ngôn ngữ: thủ công → tự động gốc → dịch tự động
 sang ngôn ngữ yêu cầu; thiếu thì bỏ qua, không tự dùng audio hoặc tiếng khác.
 Generate không nhận `--language`, tự nhận dạng từ audio tạm và dọn sau khi chạy.
+Whisper mặc định `large-v3-turbo` (tải khoảng 1,6 GB lần đầu) kèm lọc ảo giác; transcript
+generate cũ (`medium`, `small`) có `config` khác nên lần collect sau sẽ tạo lại.
 `--refresh` thay đúng bản khi thành công, giữ bản cũ nếu lỗi. Transcript cache được
 bỏ qua trước tải; terminal ghi `[n/tổng]` và `[cached]` khi phù hợp.
 
@@ -70,11 +72,13 @@ generate hợp lệ. `channel` trong biểu thức là tên hiển thị; `chann
 JSON và `/settings` phản ánh WHERE đang dùng.
 
 Các đoạn xếp theo độ liên quan, mỗi đoạn có timestamp và trích dẫn riêng; khi
-chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Link mở đầu cửa sổ khoảng 60 giây,
-có thể sớm hơn đúng câu. JSON nhóm `moments` trong video, trường cũ ở cấp video là
+chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Mỗi đoạn là cửa sổ khoảng 60 giây;
+link và dòng "xem từ" mở tại `focus`, span ~15 giây khớp nhất trong cửa sổ. JSON nhóm `moments` trong video, trường cũ ở cấp video là
 đoạn tốt nhất. Search tìm đoạn liên quan, chưa tổng hợp câu trả lời.
 
-Keyword bỏ dấu tiếng Việt/chữ hoa/dấu câu; không là khớp chuỗi nguyên văn.
+Keyword/BM25 bỏ chữ hoa/dấu câu; câu có dấu khớp đúng dấu (`gan` ≠ `gần`), câu gõ
+không dấu khớp lỏng mọi biến thể; không là khớp chuỗi nguyên văn. Lần search đầu sau
+nâng cấp dựng lại chỉ mục BM25 v5 (khoảng 30 giây trên kho hiện tại).
 Ngữ nghĩa (và nhánh dense của `hybrid`) ghép tiêu đề video vào cửa sổ và chia đủ nội
 dung theo giới hạn tokenizer; `--batch-size` mặc định 16, `--device cpu|cuda` chọn
 thiết bị. `--min-similarity` dùng cho `hybrid` và `semantic`, cần hiệu chỉnh riêng từng

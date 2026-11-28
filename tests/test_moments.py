@@ -249,6 +249,7 @@ class MultipleMomentCLITests(unittest.TestCase):
             "start": item["start"],
             "end": item["end"],
             "text": item["text"],
+            "focus": item["start"],
             "score": item["score"],
             "similarity": item["similarity"],
             "url": item["url"],
@@ -257,6 +258,7 @@ class MultipleMomentCLITests(unittest.TestCase):
             **first,
             "start": 900.0,
             "end": 960.0,
+            "focus": 900.0,
             "text": "SECOND MOMENT FULL",
             "url": "https://www.youtube.com/watch?v=video&t=900s",
         }

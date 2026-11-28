@@ -3,22 +3,18 @@
 import hashlib
 import json
 import logging
-import re
 import sqlite3
-import unicodedata
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 
+from .lexical import accented_tokens, folded_tokens, fts_expression
+
 logger = logging.getLogger(__name__)
 
 
-def tokens(text: str) -> list[str]:
-    normalized = unicodedata.normalize("NFKD", text.casefold()).replace("đ", "d")
-    return re.findall(
-        r"\w+", "".join(c for c in normalized if not unicodedata.combining(c))
-    )
+tokens = folded_tokens
 
 
 def lexical_signature(passages) -> str:
@@ -46,8 +42,9 @@ class EmbeddingStore:
                 config TEXT NOT NULL, text_hash TEXT NOT NULL, chunks TEXT NOT NULL,
                 PRIMARY KEY (config, text_hash));
             CREATE TABLE IF NOT EXISTS search_state (name TEXT PRIMARY KEY, value TEXT);
-            CREATE VIRTUAL TABLE IF NOT EXISTS lexical_windows USING fts5(text);
-            CREATE TABLE IF NOT EXISTS lexical_rows (
+            CREATE VIRTUAL TABLE IF NOT EXISTS lexical_windows_v5 USING fts5(
+                accented, folded, tokenize="unicode61 remove_diacritics 0");
+            CREATE TABLE IF NOT EXISTS lexical_rows_v5 (
                 id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
                 position INTEGER NOT NULL);
             """
@@ -133,24 +130,8 @@ class EmbeddingStore:
         """Synchronize and query FTS5 atomically across search processes."""
         started = perf_counter()
         scores = np.zeros(len(passages), dtype=np.float32)
-        terms = list(dict.fromkeys(tokens(query)))
-        if not terms or not passages:
-            return scores
-        if keyword_query:
-            if query.count('"') % 2:
-                raise ValueError("Close the double quote around the search phrase.")
-            clauses = []
-            for phrase, word in re.findall(r'"([^"]*)"|([^\s"]+)', query):
-                normalized = tokens(phrase or word)
-                if normalized:
-                    if phrase:
-                        clauses.append('"' + " ".join(normalized) + '"')
-                    else:
-                        clauses.extend('"' + term + '"' for term in normalized)
-            expression = " AND ".join(dict.fromkeys(clauses))
-        else:
-            expression = " OR ".join('"' + t + '"' for t in terms)
-        if not expression:
+        expression = fts_expression(query, keyword_query)
+        if not expression or not passages:
             return scores
         fingerprint = fingerprint or lexical_signature(passages)
         key_to_positions: dict[str, list[int]] = {}
@@ -167,18 +148,14 @@ class EmbeddingStore:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT value FROM search_state WHERE name='lexical-v2'"
+                "SELECT value FROM search_state WHERE name='lexical-v5'"
             ).fetchone()
             if row is None or row[0] != fingerprint:
                 added = 0
-                if row is None:
-                    # Upgrade the derived FTS index once; retain old vector tables.
-                    self.db.execute("DELETE FROM lexical_windows")
-                    self.db.execute("DELETE FROM lexical_rows")
                 current = {
                     key: (rowid, position)
                     for key, rowid, position in self.db.execute(
-                        "SELECT key,id,position FROM lexical_rows"
+                        "SELECT key,id,position FROM lexical_rows_v5"
                     )
                 }
                 positions = []
@@ -189,27 +166,30 @@ class EmbeddingStore:
                             positions.append((unique_pos, existing[0]))
                         continue
                     added += 1
+                    indexed = passage["text"] + " " + passage["title"]
                     cursor = self.db.execute(
-                        "INSERT INTO lexical_rows(key,position) VALUES(?,?)",
+                        "INSERT INTO lexical_rows_v5(key,position) VALUES(?,?)",
                         (key, unique_pos),
                     )
                     self.db.execute(
-                        "INSERT INTO lexical_windows(rowid,text) VALUES(?,?)",
+                        "INSERT INTO lexical_windows_v5(rowid,accented,folded) "
+                        "VALUES(?,?,?)",
                         (
                             cursor.lastrowid,
-                            " ".join(tokens(passage["text"] + " " + passage["title"])),
+                            " ".join(accented_tokens(indexed)),
+                            " ".join(folded_tokens(indexed)),
                         ),
                     )
                 self.db.executemany(
-                    "UPDATE lexical_rows SET position=? WHERE id=?", positions
+                    "UPDATE lexical_rows_v5 SET position=? WHERE id=?", positions
                 )
                 removed = [(value[0],) for value in current.values()]
                 self.db.executemany(
-                    "DELETE FROM lexical_windows WHERE rowid=?", removed
+                    "DELETE FROM lexical_windows_v5 WHERE rowid=?", removed
                 )
-                self.db.executemany("DELETE FROM lexical_rows WHERE id=?", removed)
+                self.db.executemany("DELETE FROM lexical_rows_v5 WHERE id=?", removed)
                 self.db.execute(
-                    "INSERT OR REPLACE INTO search_state VALUES('lexical-v2',?)",
+                    "INSERT OR REPLACE INTO search_state VALUES('lexical-v5',?)",
                     (fingerprint,),
                 )
                 logger.info(
@@ -227,17 +207,16 @@ class EmbeddingStore:
                     extra={"phase": "lexical_index_reuse"},
                 )
             for key, score in self.db.execute(
-                "SELECT r.key,bm25(lexical_windows) FROM lexical_windows "
-                "JOIN lexical_rows r ON r.id=lexical_windows.rowid "
-                "WHERE lexical_windows MATCH ?",
+                "SELECT r.key,bm25(lexical_windows_v5) FROM lexical_windows_v5 "
+                "JOIN lexical_rows_v5 r ON r.id=lexical_windows_v5.rowid "
+                "WHERE lexical_windows_v5 MATCH ?",
                 (expression,),
             ):
                 bm = -score
                 for pos in key_to_positions.get(key, ()):
                     scores[pos] = bm
         logger.info(
-            "BM25 retrieval complete: terms=%d matches=%d elapsed_seconds=%.3f",
-            len(terms),
+            "BM25 retrieval complete: matches=%d elapsed_seconds=%.3f",
             np.count_nonzero(scores),
             perf_counter() - started,
             extra={"phase": "lexical_ready"},

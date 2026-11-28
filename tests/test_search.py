@@ -13,9 +13,10 @@ import numpy as np
 
 from tests.fakes import FakeTokenizer, fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
-from video_search.cache import EmbeddingStore, tokens
+from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus, Window
 from video_search.filtering import VideoFilter
+from video_search.lexical import folded_tokens
 from video_search.models import DEFAULT_RERANKER, RetrievalModel, split_texts
 from video_search.search import SearchEngine, exact_scores, lexical_scores
 from yt_cli.search import main as search_main
@@ -215,8 +216,9 @@ class SearchTests(unittest.TestCase):
             engine = SearchEngine(self.cache)
             results = engine.search("semantic question", self.videos(), top=2)
         self.assertEqual(results[0]["video_id"], "v")
+        # The last call encodes short focus spans; the real model truncates them.
         encoded_texts = [
-            t for call in self.model.encode.call_args_list for t in call.args[0]
+            t for call in self.model.encode.call_args_list[:-1] for t in call.args[0]
         ]
         self.assertTrue(any(t.endswith("needle") for t in encoded_texts))
         self.assertTrue(
@@ -231,12 +233,14 @@ class SearchTests(unittest.TestCase):
             engine.search("first question", self.videos())
             engine.search("second question", self.videos())
             self.assertEqual(self.loader.call_count, 1)
-            self.assertEqual(self.model.encode.call_count, 3)
+            # Two queries, one document encode, one focus-span encode.
+            self.assertEqual(self.model.encode.call_count, 4)
             self.update("changed transcript")
             result = engine.search("third question", self.videos())
             self.assertEqual(result[0]["text"], "changed transcript")
             self.assertEqual(self.loader.call_count, 1)
-            self.assertEqual(self.model.encode.call_count, 5)
+            # Changed text adds a document encode, the query and new focus spans.
+            self.assertEqual(self.model.encode.call_count, 7)
 
     def test_binary_cache_is_scoped_by_model_and_encoding_config(self):
         values = [(str(i), [float(i), 1.0]) for i in range(601)]
@@ -315,16 +319,16 @@ class SearchTests(unittest.TestCase):
         docs = [window("hố đen", "a"), window("cooking", "b")]
         self.cache.lexical_scores("ho den", docs)
         original_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows").fetchall()
+            self.cache.db.execute("SELECT key, id FROM lexical_rows_v5").fetchall()
         )
-        with patch("video_search.cache.tokens", wraps=tokens) as tokenize:
+        with patch("video_search.cache.folded_tokens", wraps=folded_tokens) as tokenize:
             result = self.cache.lexical_scores(
                 "ho den", [window("new video", "new"), *docs]
             )
-        self.assertEqual(tokenize.call_count, 2)  # query and only the added window
+        self.assertEqual(tokenize.call_count, 1)  # only the added window is indexed
         self.assertGreater(result[1], result[0])
         updated_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows").fetchall()
+            self.cache.db.execute("SELECT key, id FROM lexical_rows_v5").fetchall()
         )
         for key, row_id in original_rows.items():
             self.assertEqual(updated_rows[key], row_id)
@@ -601,7 +605,7 @@ class SearchTests(unittest.TestCase):
             moments = results[0].get("moments", [])
             self.assertEqual(len(moments), 3)
             for idx, m1 in enumerate(moments):
-                for m2 in moments[idx + 1:]:
+                for m2 in moments[idx + 1 :]:
                     self.assertTrue(
                         max(m1["start"], m2["start"]) >= min(m1["end"], m2["end"]),
                         f"Moments overlap: {m1} and {m2}",

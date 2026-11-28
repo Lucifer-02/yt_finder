@@ -173,7 +173,7 @@ class InteractiveUI:
                 style="2",
             )
             print(
-                f"   Xem từ {timestamp(moment['start'])}: "
+                f"   Xem từ {timestamp(moment['focus'])}: "
                 f"{self.styled(display_text(moment['url']), '36')}"
             )
             print()

@@ -378,8 +378,9 @@
       const moments = Array.isArray(item.moments) && item.moments.length ? item.moments : [item];
       moments.forEach((moment, momentIndex) => {
         const section = el("section", "result-moment");
-        const time = link(`Đoạn ${momentIndex + 1} · ▶ ${clock(moment.start)} – ${clock(moment.end)}`, videoURL(item.video_id, moment.start), "result-time");
-        time.title = "Mở video từ đầu đoạn kết quả";
+        const focus = moment.focus ?? moment.start;
+        const time = link(`Đoạn ${momentIndex + 1} · ▶ ${clock(focus)} (${clock(moment.start)} – ${clock(moment.end)})`, videoURL(item.video_id, focus), "result-time");
+        time.title = "Mở video từ câu khớp nhất trong đoạn kết quả";
         const transcript = el("p", "transcript clamped", moment.text || "");
         const bottom = el("div", "result-bottom");
         const expand = el("button", "text-button", "Xem thêm");
@@ -413,7 +414,7 @@
 
   function collectionPayload() {
     const mode = $("input[name=collection-mode]:checked").value;
-    return normalizeCollection({ target: $("#collection-target").value.trim(), mode, language: $("#collection-language").value.trim(), refresh: $("#collection-refresh").checked, engine: $("#collection-engine").value || "whisper", engine_model: $("#collection-engine-model").value || "medium", device: $("#collection-device").value || null, cookies: $("#collection-cookies").value.trim() || null, ...pathOptions("collection", ["db"]) });
+    return normalizeCollection({ target: $("#collection-target").value.trim(), mode, language: $("#collection-language").value.trim(), refresh: $("#collection-refresh").checked, engine: $("#collection-engine").value || "whisper", engine_model: $("#collection-engine-model").value || "large-v3-turbo", device: $("#collection-device").value || null, cookies: $("#collection-cookies").value.trim() || null, ...pathOptions("collection", ["db"]) });
   }
 
   function retryPayload(job) {
@@ -665,7 +666,7 @@
     const mode = request.mode === "generate" ? "generate" : "direct";
     const result = { target: request.target, mode, language: mode === "direct" ? request.language || "vi" : null, refresh: Boolean(request.refresh) };
     for (const field of ["device", "cookies", "db"]) if (request[field]) result[field] = request[field];
-    if (mode === "generate") { result.engine = request.engine || "whisper"; result.engine_model = request.engine_model || "medium"; }
+    if (mode === "generate") { result.engine = request.engine || "whisper"; result.engine_model = request.engine_model || "large-v3-turbo"; }
     return result;
   }
 

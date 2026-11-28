@@ -52,7 +52,7 @@ Eval mặc định **một cửa sổ/video**, không là phép đo tính năng 
 
 - `known_video_hit@5`, MRR/nDCG: tìm lại video tham chiếu trong top; nhãn chưa đầy đủ.
 - `known_moment_hit@5`: giao với bằng chứng ít nhất 10 giây, hoặc nửa độ dài nếu
-  bằng chứng ngắn hơn 20 giây.
+  bằng chứng ngắn hơn 20 giây. Tính theo biên cửa sổ start/end, không theo `focus`.
 - `negative_false_return_rate`: tỷ lệ câu ngoài chủ đề vẫn có ứng viên; chưa đặt
   ngưỡng mặc định nên có thể cao. Nhãn âm cũng cần duyệt trước hiệu chỉnh sản phẩm.
 - Mỗi model chạy tiến trình riêng; thời gian chuẩn bị gồm nạp model/chia/cache.

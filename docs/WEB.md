@@ -51,7 +51,7 @@ dụng nếu được gửi; UI đã cung cấp.
 | `/api/logs`, `/api/logs/download` | tail theo cursor/mức/job và tải snapshot log hiện tại |
 
 Search nhận `video_ids` list hoặc null: null là tất cả, list rỗng không video nào.
-Link mở đầu cửa sổ, điểm không là xác suất đúng. Quy tắc chọn transcript và xếp hạng nằm trong
+Link mở tại `focus` (span khớp nhất trong cửa sổ), điểm không là xác suất đúng. Quy tắc chọn transcript và xếp hạng nằm trong
 [ARCHITECTURE.md](../ARCHITECTURE.md#lọc-video-và-search).
 
 Ví dụ body POST `/api/search` dùng biểu thức:

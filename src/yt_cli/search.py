@@ -251,6 +251,7 @@ def print_results(results, args, channel_id, query):
             for index, moment in enumerate(result_moments(result), 1):
                 print(
                     f"Đoạn {index} · phút {timestamp(moment['start'])}–{timestamp(moment['end'])}"
+                    f" · xem từ {timestamp(moment['focus'])}"
                 )
                 print(f"{moment['url']}\n{display_text(moment['text'])}")
 

@@ -53,7 +53,7 @@ def parser():
         help="audio transcription engine (generate mode; default: whisper)",
     )
     collect.add_argument(
-        "--engine-model", help="engine model (Whisper default: medium)"
+        "--engine-model", help="engine model (Whisper default: large-v3-turbo)"
     )
     collect.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     collect.add_argument("--cookies", help="Netscape cookies for yt-dlp")

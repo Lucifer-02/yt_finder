@@ -83,9 +83,16 @@ trích xuất metadata để có cả bản dịch từ manual. Track dịch nh�
 source_mode=translated, language là ngôn ngữ đích.
 
 `generate` không nhận `--language`: tải audio vào thư mục tạm rồi engine tự nhận
-dạng. Engine hiện có Whisper, mặc định model medium; không thêm engine thực tế khi
-chưa được yêu cầu. Không lưu audio/metadata audio/cache audio vào DB, không có
+dạng. Engine hiện có Whisper, mặc định model `large-v3-turbo`; không thêm engine thực tế
+khi chưa được yêu cầu. Không lưu audio/metadata audio/cache audio vào DB, không có
 `--audio-dir`; dọn file sau thành công, lỗi và Ctrl+C. Cache được kiểm tra trước tải.
+
+Whisper giải mã với VAD, `condition_on_previous_text=False`, `word_timestamps`,
+`hallucination_silence_threshold=2.0` và nhận dạng ngôn ngữ trên 4 đoạn audio (vẫn tự
+động). Hậu lọc bỏ đoạn chứa câu ảo giác đã biết (`ghiền mì gõ`, `la la school`,
+`amara org`) và gộp chuỗi ≥3 đoạn liên tiếp trùng văn bản chuẩn hóa còn đoạn đầu;
+log chỉ ghi số lượng. `config` của engine là `<model>;decode=<phiên bản>`; đổi tham số
+giải mã/hậu lọc phải tăng phiên bản để cache generate coi bản cũ là không khớp.
 
 `TranscriptionEngine` có `name`, `config`, `transcript_language`, `transcript(audio)`;
 factory ở `engines/__init__.py`, Whisper ở `engines/whisper.py`. `VideoSource` cung
@@ -236,8 +243,12 @@ mất phần cuối. Prefix query/document theo model. Batch mặc định 16.
 | `keyword` | BM25 FTS5 trên transcript+tiêu đề, yêu cầu đủ từ; `"cụm từ"` giữ thứ tự từ; không tải model/vector |
 | `exact` | Khớp nguyên văn chuỗi con trên transcript+tiêu đề (giữ dấu tiếng Việt và dấu câu, không phân biệt hoa/thường); không tải model |
 
-Keyword chuẩn hóa không dấu/chữ hoa/dấu câu (`NAD+` và `NAD` cùng token), không là
-khớp chuỗi nguyên văn (khi cần khớp nguyên văn dùng `exact`). `similarity=null` ở
+BM25 (keyword và nhánh lexical của hybrid) bỏ chữ hoa/dấu câu (`NAD+` và `NAD` cùng
+token) và phân biệt dấu theo câu hỏi: câu có bất kỳ dấu tiếng Việt hoặc `đ` khớp đúng
+dấu (`gan` không khớp `gần`), câu không dấu khớp lỏng mọi biến thể. Vị trí dấu thanh
+của vần cuối oa/oe/uy được chuẩn hóa (`hòa` ≡ `hoà`). Câu gõ thiếu dấu một phần vẫn
+tính là có dấu. Hybrid thêm cụm hai âm tiết liền kề (OR) để ưu tiên đúng cụm từ.
+Không là khớp chuỗi nguyên văn (khi cần khớp nguyên văn dùng `exact`). `similarity=null` ở
 `keyword` và `exact`. `score` là RRF ở hybrid, cosine ở semantic, BM25 ở keyword,
 điểm khớp ở exact (có thêm `rerank_score` khi bật rerank); không so điểm giữa
 chế độ/model và không coi là xác suất đúng. `--min-similarity` dùng cho `hybrid` và
@@ -247,15 +258,25 @@ vẫn có thể nhận ứng viên. Search không tổng hợp câu trả lời.
 Mặc định tối đa 3 đoạn/video, đổi bằng `--moments-per-video`; `--top` luôn giới hạn
 video. Giữ cửa sổ điểm cao nhất trước, loại cửa sổ chồng lấn start/end thực với
 đoạn đã giữ; khoảng chỉ chạm đầu/cuối được giữ riêng. Không gộp thành đoạn dài.
-Video và `moments` xếp theo độ liên quan. Mỗi moment có start/end/text/url/score/
-similarity; metadata transcript nằm ở video. Các trường top-level cũ vẫn trỏ đoạn
-tốt nhất. Link mở đầu cửa sổ, có thể sớm hơn câu cần tìm.
+Video và `moments` xếp theo độ liên quan. Mỗi moment có start/end/text/focus/url/
+score/similarity; metadata transcript nằm ở video. Các trường top-level cũ (kể cả
+`focus`) vẫn trỏ đoạn tốt nhất.
+
+`focus` là thời điểm trong cửa sổ để link `&t=` mở gần đúng câu; `start/end` giữ
+nguyên biên cửa sổ cho loại chồng lấn và đánh giá. Chỉ tính cho các moment trả về:
+mỗi segment trong cửa sổ mở một span khoảng 15 giây; exact lấy span đầu chứa chuỗi,
+keyword chấm số từ khớp + 0,5 × cụm hai từ (cùng quy tắc dấu với BM25), semantic dùng
+cosine span–query, hybrid dùng cosine + 0,5 × tỷ lệ từ khớp; hòa điểm lấy span sớm
+nhất. Vector span lưu trong `embedding_vectors` cùng khóa model/cấu hình. Không tìm
+được hoặc đường `search_windows` (đánh giá, không có segment) thì `focus = start`.
+Focus là heuristic: link có thể mở trước câu cần tìm tối đa khoảng 15 giây.
 
 ## Cache và đánh giá
 
 `data/search.sqlite3` là dữ liệu dẫn xuất: `embedding_vectors` lưu float32 nhị phân
 khóa theo model/revision/cấu hình mã hóa/SHA-256 text; `token_splits` lưu cách chia.
-`lexical_windows/lexical_rows/search_state` giữ FTS5 tăng dần theo phạm vi corpus:
+`lexical_windows_v5(accented, folded)/lexical_rows_v5/search_state` giữ FTS5 tăng dần
+theo phạm vi corpus (bảng lexical cũ được giữ nguyên, không dùng):
 thêm/thay/xóa/reposition cửa sổ khi cần. Bảng JSON `embeddings` cũ được giữ nhưng
 không tái dùng vector có thể đã cắt input. Đổi chuẩn hóa/mã hóa phải tăng phiên bản
 cache liên quan; không tự xóa cache/model để chữa lỗi.

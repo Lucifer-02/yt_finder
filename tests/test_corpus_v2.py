@@ -130,10 +130,10 @@ class CorpusV2Tests(unittest.TestCase):
             self.assertEqual(
                 engine.search("query", videos)[0]["source_mode"], "translated"
             )
-        # One document encode and two queries; no second document encode.
-        self.assertEqual(model.encode.call_count, 3)
+        # One document encode, two queries and one focus-span encode (cached afterwards).
+        self.assertEqual(model.encode.call_count, 4)
         self.assertEqual(
-            cache.db.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 1
+            cache.db.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 2
         )
 
     def test_schema_validation_rejects_old_version_and_missing_columns_without_writes(
