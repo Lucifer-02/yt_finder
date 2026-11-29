@@ -205,6 +205,7 @@ def run_model(args, on_progress=None):
         if line.strip()
     ]
     FixedCorpus(args.db, passages).close()
+    reranker_name = RERANKERS[args.reranker] if args.rerank else None
     with closing(EmbeddingStore(args.search_db)) as cache:
         start = time.perf_counter()
         use_cuda = args.device == "cuda" and torch.cuda.is_available()
@@ -216,7 +217,7 @@ def run_model(args, on_progress=None):
             mode="hybrid",
             batch_size=args.batch_size,
             device=args.device,
-            reranker_name=RERANKERS[args.reranker] if args.rerank else None,
+            reranker_name=reranker_name,
         )
         engine.prepare_windows(passages)
         search_query = partial(engine.search_windows, passages=passages)
@@ -258,7 +259,7 @@ def run_model(args, on_progress=None):
                 name: importlib.metadata.version(name)
                 for name in ("sentence-transformers", "transformers", "torch", "numpy")
             },
-            "reranker": RERANKERS[args.reranker] if args.rerank else None,
+            "reranker": reranker_name,
             "device": args.device,
             "batch_size": args.batch_size,
             "language": args.language,

@@ -5,17 +5,17 @@ import logging
 import re
 import site
 import unicodedata
+from itertools import groupby
 from pathlib import Path
 from time import perf_counter
 
 from ..contracts import Segment
 from ..errors import TranscriptionError
+from . import DEFAULT_WHISPER_MODEL
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "large-v3-turbo"
 DECODE_VERSION = 2
-HALLUCINATION_MARKERS = ("ghiền mì gõ", "la la school", "amara org")
 MIN_COLLAPSED_RUN = 3
 
 
@@ -24,29 +24,24 @@ def _normalize(text: str) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", folded).split())
 
 
+HALLUCINATION_MARKERS = tuple(
+    _normalize(marker) for marker in ("ghiền mì gõ", "la la school", "amara org")
+)
+
+
 def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int, int]:
     """Drop known Whisper hallucinations and collapse runs of 3+ identical segments."""
-    markers = tuple(_normalize(marker) for marker in HALLUCINATION_MARKERS)
     kept: list[Segment] = []
     dropped = collapsed = 0
-    index = 0
-    items = [(segment, _normalize(segment.text)) for segment in segments]
-    while index < len(items):
-        segment, key = items[index]
-        if any(marker in key for marker in markers):
-            dropped += 1
-            index += 1
-            continue
-        end = index + 1
-        while end < len(items) and items[end][1] == key:
-            end += 1
-        run = end - index
-        if run >= MIN_COLLAPSED_RUN:
-            kept.append(segment)
-            collapsed += run - 1
+    for key, group in groupby(segments, key=lambda segment: _normalize(segment.text)):
+        run = list(group)
+        if any(marker in key for marker in HALLUCINATION_MARKERS):
+            dropped += len(run)
+        elif len(run) >= MIN_COLLAPSED_RUN:
+            kept.append(run[0])
+            collapsed += len(run) - 1
         else:
-            kept.extend(item[0] for item in items[index:end])
-        index = end
+            kept.extend(run)
     return kept, dropped, collapsed
 
 
@@ -57,7 +52,7 @@ class WhisperEngine:
     def config(self) -> str:
         return f"{self.model_name};decode={DECODE_VERSION}"
 
-    def __init__(self, model_name=DEFAULT_MODEL, device="auto"):
+    def __init__(self, model_name=DEFAULT_WHISPER_MODEL, device="auto"):
         self.transcript_language = "und"
         self.model_name = model_name
         self.device = device

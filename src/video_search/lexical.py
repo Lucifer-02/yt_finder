@@ -2,29 +2,26 @@
 
 import re
 import unicodedata
+from collections.abc import Callable
 
 _WORD = re.compile(r"\w+")
-_TONES = "̣̀́̉̃"
-# Tone on the first vowel of a closing oa/oe/uy pair: move it to the second vowel.
-_MISPLACED = re.compile(rf"^(.*[ou])([{_TONES}])([aey])$", re.DOTALL)
-_PAIRS = {"o": "ae", "u": "y"}
+_TONES = "\u0300\u0301\u0303\u0309\u0323"
+_COMBINING = "\u0300-\u036f"
+# In NFD text: a tone on the first vowel of a word-final oa/oe/uy pair moves to the second.
+_MISPLACED = re.compile(
+    rf"(o)([{_TONES}])([ae])(?![\w{_COMBINING}])|(u)([{_TONES}])(y)(?![\w{_COMBINING}])"
+)
 
 
-def _fix_syllable(match: re.Match) -> str:
-    token = unicodedata.normalize("NFD", match.group())
-    found = _MISPLACED.match(token)
-    if found:
-        head, tone, last = found.groups()
-        # head ends with the plain first vowel; the pair must be oa/oe/uy.
-        if last in _PAIRS.get(head[-1], ""):
-            token = head + last + tone
-    return unicodedata.normalize("NFC", token)
+def _move_tone(match: re.Match) -> str:
+    first, tone, last = (group for group in match.groups() if group is not None)
+    return first + last + tone
 
 
 def canonical(text: str) -> str:
     """NFC, casefold and canonical tone placement for oa/oe/uy endings."""
-    text = unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
-    return unicodedata.normalize("NFC", _WORD.sub(_fix_syllable, text))
+    decomposed = unicodedata.normalize("NFD", unicodedata.normalize("NFC", text).casefold())
+    return unicodedata.normalize("NFC", _MISPLACED.sub(_move_tone, decomposed))
 
 
 def accented_tokens(text: str) -> list[str]:
@@ -40,11 +37,15 @@ def is_accented(query: str) -> bool:
     return accented_tokens(query) != folded_tokens(query)
 
 
+def query_tokenizer(query: str) -> Callable[[str], list[str]]:
+    """Tokenizer of the BM25 column this query searches: accented or folded."""
+    return accented_tokens if is_accented(query) else folded_tokens
+
+
 def fts_expression(query: str, keyword: bool) -> str:
     """FTS5 MATCH expression over the accented or folded column."""
-    accented = is_accented(query)
-    column = "accented" if accented else "folded"
-    tokenize = accented_tokens if accented else folded_tokens
+    tokenize = query_tokenizer(query)
+    column = "accented" if tokenize is accented_tokens else "folded"
 
     def phrase(words: list[str]) -> str:
         return f'{column} : "{" ".join(words)}"'

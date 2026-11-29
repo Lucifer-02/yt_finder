@@ -2,6 +2,7 @@
 
 import logging
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
@@ -11,7 +12,7 @@ import numpy as np
 from .cache import EmbeddingStore, lexical_signature
 from .documents import TranscriptSegment, VideoTranscript, Window, video_windows
 from .events import EmbeddingProgress, ProgressHandler
-from .lexical import accented_tokens, folded_tokens, is_accented
+from .lexical import query_tokenizer
 from .models import (
     DEFAULT_MODEL,
     DEFAULT_RERANKER,
@@ -64,42 +65,31 @@ def embedding_text(passage: Mapping[str, Any]) -> str:
 
 
 FOCUS_SPAN_SECONDS = 15.0
-
-
-def _raw_logits(logits):
-    """Order-preserving Cross-Encoder activation that keeps logits distinct."""
-    return logits
-_Span = tuple[float, str]
-
+# Span start, joined text, and its tokens under the query's BM25 tokenizer.
+_Span = tuple[float, str, list[str]]
 
 DENSE_MODES = frozenset({"hybrid", "semantic"})
 LEXICAL_MODES = frozenset({"keyword", "exact"})
 ALL_MODES = DENSE_MODES | LEXICAL_MODES
 
 
+def _raw_logits(logits):
+    """Order-preserving Cross-Encoder activation that keeps logits distinct."""
+    return logits
+
+
+def _watch_url(video_id: str, seconds: float) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}&t={int(seconds)}s"
+
+
 def _normalize_exact(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
-
-
-def _query_tokens(query: str, text: str) -> tuple[list[str], list[str]]:
-    # Same accent rule as the BM25 index.
-    tokenize = accented_tokens if is_accented(query) else folded_tokens
-    return tokenize(query), tokenize(text)
-
-
-def _term_hits(query: str, text: str) -> tuple[int, int, int]:
-    """Distinct query terms, matched terms and matched adjacent query bigrams."""
-    terms, tokens = _query_tokens(query, text)
-    wanted = set(terms)
-    present = set(tokens)
-    adjacent = set(zip(tokens, tokens[1:]))
-    bigrams = set(zip(terms, terms[1:]))
-    return len(wanted), len(wanted & present), len(bigrams & adjacent)
 
 
 def _best_span_start(
     mode: str,
     query: str,
+    terms: list[str],
     query_vector: np.ndarray | None,
     spans: list[_Span],
     vectors: Mapping[str, np.ndarray],
@@ -108,25 +98,26 @@ def _best_span_start(
     """Pick the span start that best explains the match; earliest wins ties."""
     if mode == "exact":
         needle = _normalize_exact(query.strip())
-        for start, text in spans:
+        for start, text, _ in spans:
             if needle and needle in _normalize_exact(text):
                 return start
         return fallback
+    wanted = set(terms)
+    bigrams = set(zip(terms, terms[1:]))
     best = fallback
     best_score = 0.0 if mode == "keyword" else -np.inf
-    for start, text in spans:
-        total, matched, pairs = _term_hits(query, text)
-        score = 0.0
+    for start, text, tokens in spans:
+        matched = len(wanted.intersection(tokens))
         if mode == "keyword":
-            score = matched + 0.5 * pairs
-        elif mode in DENSE_MODES:
-            vector = vectors.get(text_hash(text))
+            score = matched + 0.5 * len(bigrams.intersection(zip(tokens, tokens[1:])))
+        else:
+            vector = vectors.get(text)
             if vector is None or query_vector is None:
                 continue
-            norm = float(np.linalg.norm(vector) * np.linalg.norm(query_vector))
-            score = float(vector @ query_vector) / norm if norm else 0.0
-            if mode == "hybrid" and total:
-                score += 0.5 * matched / total
+            # Vectors are L2-normalized by RetrievalModel.encode, so dot = cosine.
+            score = float(vector @ query_vector)
+            if mode == "hybrid" and wanted:
+                score += 0.5 * matched / len(wanted)
         if score > best_score:
             best, best_score = start, score
     return best
@@ -186,6 +177,7 @@ class SearchEngine:
         self._videos: tuple[VideoTranscript, ...] | None = None
         # Only filled by prepare(videos); window-only snapshots have no segments.
         self._segments: dict[str, tuple[TranscriptSegment, ...]] = {}
+        self._segment_starts: dict[str, list[float]] = {}
         self._lexical_signature = None
         self.passages: list[Window] = []
         self.matrix = np.empty((0, 0), dtype=np.float32)
@@ -200,11 +192,12 @@ class SearchEngine:
         else:
             self.prepare_windows(self.passages)
         self._segments = {v.video_id: v.segments for v in snapshot}
+        self._segment_starts = {}
 
     def prepare_windows(self, passages: Sequence[Window]) -> None:
         """Use already frozen windows for evaluation without rebuilding their boundaries."""
         started = perf_counter()
-        self._segments = {}
+        self._segments, self._segment_starts = {}, {}
         # Repeated input records must not duplicate FTS rows or affect ranking scores.
         passages = list({lexical_signature((p,)): p for p in passages}.values())
         version = lexical_signature(passages)
@@ -269,35 +262,32 @@ class SearchEngine:
                 chunk_texts[chunk_key] = text
                 chunk_keys.append(chunk_key)
                 owners.append(i)
-        vectors = self.cache.vectors(list(chunk_texts), model.name, model.config)
-        absent = [key for key in chunk_texts if key not in vectors]
+        embedding_started = perf_counter()
+
+        def report(completed: int, total: int) -> None:
+            logger.info(
+                "Embedding progress: completed=%d total=%d elapsed_seconds=%.3f",
+                completed,
+                total,
+                perf_counter() - embedding_started,
+                extra={
+                    "phase": "embedding_progress",
+                    "completed": completed,
+                    "total": total,
+                },
+            )
+            if self.on_progress is not None:
+                self.on_progress(EmbeddingProgress(completed, total))
+
+        vectors, missing = self._cached_vectors(model, chunk_texts, report)
         logger.info(
             "Embedding cache: hits=%d misses=%d chunks=%d windows=%d",
-            len(vectors),
-            len(absent),
+            len(chunk_texts) - missing,
+            missing,
             len(chunk_keys),
             len(passages),
             extra={"phase": "embedding_cache"},
         )
-        embedding_started = perf_counter()
-        for offset in range(0, len(absent), 256):
-            batch = absent[offset : offset + 256]
-            encoded = model.encode([chunk_texts[key] for key in batch], self.batch_size)
-            self.cache.save_vectors(zip(batch, encoded), model.name, model.config)
-            vectors.update(zip(batch, encoded))
-            logger.info(
-                "Embedding progress: completed=%d total=%d elapsed_seconds=%.3f",
-                offset + len(batch),
-                len(absent),
-                perf_counter() - embedding_started,
-                extra={
-                    "phase": "embedding_progress",
-                    "completed": offset + len(batch),
-                    "total": len(absent),
-                },
-            )
-            if self.on_progress is not None:
-                self.on_progress(EmbeddingProgress(offset + len(batch), len(absent)))
         self.matrix = np.stack([vectors[key] for key in chunk_keys])
         self.owners = np.asarray(owners, dtype=np.intp)
         self.passages = passages
@@ -307,7 +297,7 @@ class SearchEngine:
             "Corpus prepared: windows=%d chunks=%d new_embeddings=%d elapsed_seconds=%.3f",
             len(passages),
             len(chunk_keys),
-            len(absent),
+            missing,
             perf_counter() - started,
             extra={"phase": "prepare_ready"},
         )
@@ -510,7 +500,7 @@ class SearchEngine:
                 "similarity": None
                 if self.mode in LEXICAL_MODES
                 else round(float(similarity[i]), 4),
-                "url": f"https://www.youtube.com/watch?v={video_id}&t={int(p['start'])}s",
+                "url": _watch_url(video_id, p["start"]),
             }
             if i in rerank_scores:
                 moment["rerank_score"] = round(rerank_scores[i], 6)
@@ -533,6 +523,11 @@ class SearchEngine:
             ):
                 break
         self._apply_focus(query, grouped, query_vector)
+        for video_id, item in grouped.items():
+            for moment in item["moments"]:
+                moment["url"] = _watch_url(video_id, moment["focus"])
+            item["focus"] = item["moments"][0]["focus"]
+            item["url"] = item["moments"][0]["url"]
         return list(grouped.values())
 
     def _apply_focus(
@@ -541,76 +536,98 @@ class SearchEngine:
         grouped: dict[str, SearchResult],
         query_vector: np.ndarray | None,
     ) -> None:
-        """Set focus/url on the returned moments only (window bounds stay unchanged)."""
+        """Set focus on the returned moments only (window bounds stay unchanged)."""
         if not self._segments:
             return
         started = perf_counter()
-        entries = []
-        for video_id, item in grouped.items():
-            for moment in item["moments"]:
-                spans = self._focus_spans(video_id, moment)
-                if spans:
-                    entries.append((video_id, moment, spans))
+        tokenize = query_tokenizer(query) if self.mode in {"keyword", "hybrid"} else None
+        terms = tokenize(query) if tokenize is not None else []
+        entries = [
+            (moment, spans)
+            for video_id, item in grouped.items()
+            for moment in item["moments"]
+            if (spans := self._focus_spans(video_id, moment, tokenize))
+        ]
         vectors: dict[str, np.ndarray] = {}
         if self.mode in DENSE_MODES and query_vector is not None and entries:
             vectors = self._span_vectors(
-                [text for _, _, spans in entries for _, text in spans]
+                [text for _, spans in entries for _, text, _ in spans]
             )
-        for video_id, moment, spans in entries:
+        for moment, spans in entries:
             moment["focus"] = _best_span_start(
-                self.mode, query, query_vector, spans, vectors, moment["start"]
+                self.mode, query, terms, query_vector, spans, vectors, moment["start"]
             )
-            moment["url"] = (
-                f"https://www.youtube.com/watch?v={video_id}&t={int(moment['focus'])}s"
-            )
-        for item in grouped.values():
-            item["focus"] = item["moments"][0]["focus"]
-            item["url"] = item["moments"][0]["url"]
         logger.info(
             "Focus computed: moments=%d spans=%d elapsed_seconds=%.3f",
             sum(len(item["moments"]) for item in grouped.values()),
-            sum(len(spans) for _, _, spans in entries),
+            sum(len(spans) for _, spans in entries),
             perf_counter() - started,
             extra={"phase": "focus_ready"},
         )
 
-    def _focus_spans(self, video_id: str, moment: SearchMoment) -> list[_Span]:
-        segments = [
-            s
-            for s in self._segments.get(video_id, ())
-            if moment["start"] <= s.start < moment["end"]
+    def _focus_spans(
+        self,
+        video_id: str,
+        moment: SearchMoment,
+        tokenize: Callable[[str], list[str]] | None,
+    ) -> list[_Span]:
+        """~15s spans starting at each segment inside the moment's window."""
+        segments = self._segments.get(video_id, ())
+        starts = self._segment_starts.get(video_id)
+        if starts is None:
+            starts = self._segment_starts[video_id] = [s.start for s in segments]
+        inside = segments[
+            bisect_left(starts, moment["start"]) : bisect_left(starts, moment["end"])
         ]
-        spans = []
-        for i, first in enumerate(segments):
+        tokens = [tokenize(s.text) if tokenize else [] for s in inside]
+        spans: list[_Span] = []
+        stop = 0
+        for i, first in enumerate(inside):
+            stop = max(stop, i + 1)
             limit = first.start + FOCUS_SPAN_SECONDS
-            group = [first]
-            for following in segments[i + 1 :]:
-                if following.start >= limit:
-                    break
-                group.append(following)
-            spans.append((first.start, " ".join(s.text for s in group)))
+            while stop < len(inside) and inside[stop].start < limit:
+                stop += 1
+            spans.append(
+                (
+                    first.start,
+                    " ".join(s.text for s in inside[i:stop]),
+                    [token for group in tokens[i:stop] for token in group],
+                )
+            )
         return spans
 
     def _span_vectors(self, texts: list[str]) -> dict[str, np.ndarray]:
+        """Span text -> cached vector; spans are ~15s and fit the model's token limit."""
         model = self.model
         if model is None:
             return {}
-        # Spans are ~15s; the model truncates at its token limit, so no splitting.
-        unique = {text_hash(t): t for t in texts}
-        vectors = self.cache.vectors(list(unique), model.name, model.config)
-        absent = [key for key in unique if key not in vectors]
-        for offset in range(0, len(absent), 256):
-            batch = absent[offset : offset + 256]
-            encoded = model.encode([unique[k] for k in batch], self.batch_size)
-            self.cache.save_vectors(zip(batch, encoded), model.name, model.config)
-            vectors.update(zip(batch, encoded))
+        by_hash = {text_hash(text): text for text in texts}
+        vectors, missing = self._cached_vectors(model, by_hash)
         logger.info(
             "Focus embeddings: spans=%d encoded=%d",
-            len(unique),
-            len(absent),
+            len(by_hash),
+            missing,
             extra={"phase": "focus_embeddings"},
         )
-        return vectors
+        return {by_hash[key]: vector for key, vector in vectors.items()}
+
+    def _cached_vectors(
+        self,
+        model: RetrievalModel,
+        texts: Mapping[str, str],
+        on_batch: Callable[[int, int], None] | None = None,
+    ) -> tuple[dict[str, np.ndarray], int]:
+        """Vectors by text hash: reuse the cache, encode and save the missing ones."""
+        vectors = self.cache.vectors(list(texts), model.name, model.config)
+        absent = [key for key in texts if key not in vectors]
+        for offset in range(0, len(absent), 256):
+            batch = absent[offset : offset + 256]
+            encoded = model.encode([texts[key] for key in batch], self.batch_size)
+            self.cache.save_vectors(zip(batch, encoded), model.name, model.config)
+            vectors.update(zip(batch, encoded))
+            if on_batch is not None:
+                on_batch(offset + len(batch), len(absent))
+        return vectors, len(absent)
 
     def _rerank(
         self,

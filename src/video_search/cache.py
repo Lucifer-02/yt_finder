@@ -14,9 +14,6 @@ from .lexical import accented_tokens, folded_tokens, fts_expression
 logger = logging.getLogger(__name__)
 
 
-tokens = folded_tokens
-
-
 def lexical_signature(passages) -> str:
     signature = hashlib.sha256()
     for p in passages:

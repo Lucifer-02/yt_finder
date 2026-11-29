@@ -21,13 +21,14 @@ MODELS = {
     "vi-embedding": "AITeamVN/Vietnamese_Embedding",
     "halong": "hiieu/halong_embedding",
 }
-# Chosen on the 2048-window Vietnamese evaluation; mMARCO lowered MRR there.
-DEFAULT_RERANKER = "BAAI/bge-reranker-v2-m3"
 RERANKERS = {
     "mmarco": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
-    "bge-m3": DEFAULT_RERANKER,
+    "bge-m3": "BAAI/bge-reranker-v2-m3",
     "vi": "AITeamVN/Vietnamese_Reranker",
 }
+# Chosen on the 2048-window Vietnamese evaluation; mMARCO lowered MRR there.
+DEFAULT_RERANKER_KEY = "bge-m3"
+DEFAULT_RERANKER = RERANKERS[DEFAULT_RERANKER_KEY]
 
 
 class RetrievalModel:

@@ -4,7 +4,7 @@ import sqlite3
 import sys
 
 from transcript_collector.config import DATA_DIR, CollectionRequest
-from transcript_collector.engines import ENGINE_NAMES
+from transcript_collector.engines import DEFAULT_WHISPER_MODEL, ENGINE_NAMES
 from transcript_collector.errors import SourceError
 from yt_workflows.paths import aliases, protected_variants
 
@@ -53,7 +53,8 @@ def parser():
         help="audio transcription engine (generate mode; default: whisper)",
     )
     collect.add_argument(
-        "--engine-model", help="engine model (Whisper default: large-v3-turbo)"
+        "--engine-model",
+        help=f"engine model (Whisper default: {DEFAULT_WHISPER_MODEL})",
     )
     collect.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     collect.add_argument("--cookies", help="Netscape cookies for yt-dlp")
