@@ -1,4 +1,3 @@
-import contextlib
 import unittest
 
 from tests.test_search import window
@@ -110,20 +109,17 @@ class IndexTests(unittest.TestCase):
         self.assertEqual([s > 0 for s in scores], [True, False, False])
 
     def test_old_tables_are_left_intact(self):
-        with contextlib.closing(EmbeddingStore(":memory:")) as store:
-            store.db.execute("CREATE VIRTUAL TABLE lexical_windows USING fts5(text)")
-            store.db.execute("INSERT INTO lexical_windows(rowid,text) VALUES(1,'cu')")
-            store.db.execute("CREATE TABLE lexical_rows(id INTEGER, key TEXT)")
-            store.db.execute("INSERT INTO lexical_rows VALUES(1,'k')")
-            store.db.commit()
-            store.lexical_scores("gần", [window("gần nhà", "a")])
-            self.assertEqual(
-                store.db.execute("SELECT count(*) FROM lexical_windows").fetchone()[0],
-                1,
-            )
-            self.assertEqual(
-                store.db.execute("SELECT count(*) FROM lexical_rows").fetchone()[0], 1
-            )
+        db = self.store.db
+        db.execute("CREATE VIRTUAL TABLE lexical_windows USING fts5(text)")
+        db.execute("INSERT INTO lexical_windows(rowid,text) VALUES(1,'cu')")
+        db.execute("CREATE TABLE lexical_rows(id INTEGER, key TEXT)")
+        db.execute("INSERT INTO lexical_rows VALUES(1,'k')")
+        db.commit()
+        self.store.lexical_scores("gần", [window("gần nhà", "a")])
+        self.assertEqual(
+            db.execute("SELECT count(*) FROM lexical_windows").fetchone()[0], 1
+        )
+        self.assertEqual(db.execute("SELECT count(*) FROM lexical_rows").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,6 @@ class FakeModel:
     name = "fake"
     config = "fake-config"
     split_config = "fake:fake-config"
-    limit = 128
 
     def __init__(self):
         self.calls: list[list[str]] = []

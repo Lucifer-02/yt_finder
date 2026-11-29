@@ -13,7 +13,7 @@ import numpy as np
 
 from tests.fakes import FakeTokenizer, fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
-from video_search.cache import EmbeddingStore
+from video_search.cache import LEXICAL_ROWS, EmbeddingStore
 from video_search.corpus import Corpus, Window
 from video_search.filtering import VideoFilter
 from video_search.lexical import folded_tokens
@@ -336,7 +336,7 @@ class SearchTests(unittest.TestCase):
         docs = [window("hố đen", "a"), window("cooking", "b")]
         self.cache.lexical_scores("ho den", docs)
         original_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows_v5").fetchall()
+            self.cache.db.execute(f"SELECT key, id FROM {LEXICAL_ROWS}").fetchall()
         )
         with patch("video_search.cache.folded_tokens", wraps=folded_tokens) as tokenize:
             result = self.cache.lexical_scores(
@@ -345,7 +345,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(tokenize.call_count, 1)  # only the added window is indexed
         self.assertGreater(result[1], result[0])
         updated_rows = dict(
-            self.cache.db.execute("SELECT key, id FROM lexical_rows_v5").fetchall()
+            self.cache.db.execute(f"SELECT key, id FROM {LEXICAL_ROWS}").fetchall()
         )
         for key, row_id in original_rows.items():
             self.assertEqual(updated_rows[key], row_id)

@@ -4,6 +4,7 @@ import logging
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
+from operator import attrgetter
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
@@ -78,6 +79,9 @@ def _raw_logits(logits):
     return logits
 
 
+_segment_start = attrgetter("start")
+
+
 def _watch_url(video_id: str, seconds: float) -> str:
     return f"https://www.youtube.com/watch?v={video_id}&t={int(seconds)}s"
 
@@ -86,41 +90,44 @@ def _normalize_exact(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def _best_span_start(
+def _span_picker(
     mode: str,
     query: str,
     terms: list[str],
     query_vector: np.ndarray | None,
-    spans: list[_Span],
     vectors: Mapping[str, np.ndarray],
-    fallback: float,
-) -> float:
-    """Pick the span start that best explains the match; earliest wins ties."""
+) -> Callable[[list[_Span], float], float]:
+    """Per-search span chooser: best-scoring span start, earliest on ties."""
     if mode == "exact":
         needle = _normalize_exact(query.strip())
-        for start, text, _ in spans:
-            if needle and needle in _normalize_exact(text):
-                return start
-        return fallback
+        return lambda spans, fallback: next(
+            (start for start, text, _ in spans if needle in _normalize_exact(text)),
+            fallback,
+        )
     wanted = set(terms)
     bigrams = set(zip(terms, terms[1:]))
-    best = fallback
-    best_score = 0.0 if mode == "keyword" else -np.inf
-    for start, text, tokens in spans:
+
+    def score(span: _Span) -> float:
+        _, text, tokens = span
         matched = len(wanted.intersection(tokens))
         if mode == "keyword":
-            score = matched + 0.5 * len(bigrams.intersection(zip(tokens, tokens[1:])))
-        else:
-            vector = vectors.get(text)
-            if vector is None or query_vector is None:
-                continue
-            # Vectors are L2-normalized by RetrievalModel.encode, so dot = cosine.
-            score = float(vector @ query_vector)
-            if mode == "hybrid" and wanted:
-                score += 0.5 * matched / len(wanted)
-        if score > best_score:
-            best, best_score = start, score
-    return best
+            return matched + 0.5 * len(bigrams.intersection(zip(tokens, tokens[1:])))
+        assert query_vector is not None
+        # Vectors are L2-normalized by RetrievalModel.encode, so dot = cosine.
+        value = float(vectors[text] @ query_vector)
+        return value + 0.5 * matched / len(wanted) if mode == "hybrid" and wanted else value
+
+    floor = 0.0 if mode == "keyword" else -np.inf
+
+    def pick(spans: list[_Span], fallback: float) -> float:
+        best, best_score = fallback, floor
+        for span in spans:
+            value = score(span)
+            if value > best_score:
+                best, best_score = span[0], value
+        return best
+
+    return pick
 
 
 def exact_scores(query: str, passages: Sequence[Window]) -> np.ndarray:
@@ -177,7 +184,6 @@ class SearchEngine:
         self._videos: tuple[VideoTranscript, ...] | None = None
         # Only filled by prepare(videos); window-only snapshots have no segments.
         self._segments: dict[str, tuple[TranscriptSegment, ...]] = {}
-        self._segment_starts: dict[str, list[float]] = {}
         self._lexical_signature = None
         self.passages: list[Window] = []
         self.matrix = np.empty((0, 0), dtype=np.float32)
@@ -192,12 +198,11 @@ class SearchEngine:
         else:
             self.prepare_windows(self.passages)
         self._segments = {v.video_id: v.segments for v in snapshot}
-        self._segment_starts = {}
 
     def prepare_windows(self, passages: Sequence[Window]) -> None:
         """Use already frozen windows for evaluation without rebuilding their boundaries."""
         started = perf_counter()
-        self._segments, self._segment_starts = {}, {}
+        self._segments = {}
         # Repeated input records must not duplicate FTS rows or affect ranking scores.
         passages = list({lexical_signature((p,)): p for p in passages}.values())
         version = lexical_signature(passages)
@@ -474,14 +479,14 @@ class SearchEngine:
             query, order, scores, top, rerank_top, moments_per_video
         )
         # Visit all ranked candidates: --top limits videos, not the total number of moments.
-        grouped: dict[str, SearchResult] = {}
+        grouped: dict[str, tuple[Window, list[SearchMoment]]] = {}
         for i in order:
             p = self.passages[i]
             video_id = p["video_id"]
-            existing = grouped.get(video_id)
-            if existing is None and len(grouped) >= top:
+            entry = grouped.get(video_id)
+            if entry is None and len(grouped) >= top:
                 continue
-            selected = result_moments(existing) if existing is not None else []
+            selected = entry[1] if entry is not None else []
             if len(selected) >= moments_per_video:
                 continue
             # Greedy suppression keeps the highest-ranked window in each overlapping region.
@@ -500,40 +505,42 @@ class SearchEngine:
                 "similarity": None
                 if self.mode in LEXICAL_MODES
                 else round(float(similarity[i]), 4),
-                "url": _watch_url(video_id, p["start"]),
+                "url": "",
             }
             if i in rerank_scores:
                 moment["rerank_score"] = round(rerank_scores[i], 6)
-            if existing is None:
-                item: SearchResult = {
-                    **p,
-                    "focus": moment["focus"],
-                    "score": moment["score"],
-                    "similarity": moment["similarity"],
-                    "url": moment["url"],
-                    "moments": [moment],
-                }
-                if "rerank_score" in moment:
-                    item["rerank_score"] = moment["rerank_score"]
-                grouped[video_id] = item
+            if entry is None:
+                grouped[video_id] = (p, [moment])
             else:
-                existing["moments"].append(moment)
+                selected.append(moment)
             if len(grouped) == top and all(
-                len(video["moments"]) >= moments_per_video for video in grouped.values()
+                len(moments) >= moments_per_video for _, moments in grouped.values()
             ):
                 break
         self._apply_focus(query, grouped, query_vector)
-        for video_id, item in grouped.items():
-            for moment in item["moments"]:
+        results: list[SearchResult] = []
+        for video_id, (window, moments) in grouped.items():
+            for moment in moments:
                 moment["url"] = _watch_url(video_id, moment["focus"])
-            item["focus"] = item["moments"][0]["focus"]
-            item["url"] = item["moments"][0]["url"]
-        return list(grouped.values())
+            # Top-level fields mirror the best moment for older consumers and evaluation.
+            best = moments[0]
+            item: SearchResult = {
+                **window,
+                "focus": best["focus"],
+                "score": best["score"],
+                "similarity": best["similarity"],
+                "url": best["url"],
+                "moments": moments,
+            }
+            if "rerank_score" in best:
+                item["rerank_score"] = best["rerank_score"]
+            results.append(item)
+        return results
 
     def _apply_focus(
         self,
         query: str,
-        grouped: dict[str, SearchResult],
+        grouped: Mapping[str, tuple[Window, list[SearchMoment]]],
         query_vector: np.ndarray | None,
     ) -> None:
         """Set focus on the returned moments only (window bounds stay unchanged)."""
@@ -541,25 +548,30 @@ class SearchEngine:
             return
         started = perf_counter()
         tokenize = query_tokenizer(query) if self.mode in {"keyword", "hybrid"} else None
-        terms = tokenize(query) if tokenize is not None else []
         entries = [
             (moment, spans)
-            for video_id, item in grouped.items()
-            for moment in item["moments"]
+            for video_id, (_, moments) in grouped.items()
+            for moment in moments
             if (spans := self._focus_spans(video_id, moment, tokenize))
         ]
         vectors: dict[str, np.ndarray] = {}
-        if self.mode in DENSE_MODES and query_vector is not None and entries:
+        model = self.model
+        if model is not None and query_vector is not None and entries:
             vectors = self._span_vectors(
-                [text for _, spans in entries for _, text, _ in spans]
+                model, [text for _, spans in entries for _, text, _ in spans]
             )
+        pick = _span_picker(
+            self.mode,
+            query,
+            tokenize(query) if tokenize is not None else [],
+            query_vector,
+            vectors,
+        )
         for moment, spans in entries:
-            moment["focus"] = _best_span_start(
-                self.mode, query, terms, query_vector, spans, vectors, moment["start"]
-            )
+            moment["focus"] = pick(spans, moment["start"])
         logger.info(
             "Focus computed: moments=%d spans=%d elapsed_seconds=%.3f",
-            sum(len(item["moments"]) for item in grouped.values()),
+            sum(len(moments) for _, moments in grouped.values()),
             sum(len(spans) for _, spans in entries),
             perf_counter() - started,
             extra={"phase": "focus_ready"},
@@ -573,11 +585,10 @@ class SearchEngine:
     ) -> list[_Span]:
         """~15s spans starting at each segment inside the moment's window."""
         segments = self._segments.get(video_id, ())
-        starts = self._segment_starts.get(video_id)
-        if starts is None:
-            starts = self._segment_starts[video_id] = [s.start for s in segments]
         inside = segments[
-            bisect_left(starts, moment["start"]) : bisect_left(starts, moment["end"])
+            bisect_left(segments, moment["start"], key=_segment_start) : bisect_left(
+                segments, moment["end"], key=_segment_start
+            )
         ]
         tokens = [tokenize(s.text) if tokenize else [] for s in inside]
         spans: list[_Span] = []
@@ -596,11 +607,10 @@ class SearchEngine:
             )
         return spans
 
-    def _span_vectors(self, texts: list[str]) -> dict[str, np.ndarray]:
+    def _span_vectors(
+        self, model: RetrievalModel, texts: list[str]
+    ) -> dict[str, np.ndarray]:
         """Span text -> cached vector; spans are ~15s and fit the model's token limit."""
-        model = self.model
-        if model is None:
-            return {}
         by_hash = {text_hash(text): text for text in texts}
         vectors, missing = self._cached_vectors(model, by_hash)
         logger.info(

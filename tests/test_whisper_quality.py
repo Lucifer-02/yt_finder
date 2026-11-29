@@ -47,13 +47,8 @@ class FilterTests(unittest.TestCase):
 
 
 class FakeModel:
-    instances = []
-    parts: list = []
-
-    def __init__(self, name, **kwargs):
-        self.name, self.init_kwargs, self.calls = name, kwargs, []
-        self.parts = list(FakeModel.parts)
-        FakeModel.instances.append(self)
+    def __init__(self, parts, name, **kwargs):
+        self.parts, self.name, self.init_kwargs, self.calls = parts, name, kwargs, []
 
     def transcribe(self, audio, **kwargs):
         self.calls.append((audio, kwargs))
@@ -63,12 +58,13 @@ class FakeModel:
 
 class EngineTests(unittest.TestCase):
     def run_engine(self, texts):
-        FakeModel.instances.clear()
-        FakeModel.parts = [
+        parts = [
             types.SimpleNamespace(text=t, start=float(i), end=i + 1.0)
             for i, t in enumerate(texts)
         ]
-        module = types.SimpleNamespace(WhisperModel=FakeModel)
+        module = types.SimpleNamespace(
+            WhisperModel=lambda name, **kwargs: FakeModel(parts, name, **kwargs)
+        )
         engine = WhisperEngine(device="cpu")
         with patch.dict(sys.modules, {"faster_whisper": module}):
             result = engine.transcript("a.wav")
@@ -82,7 +78,8 @@ class EngineTests(unittest.TestCase):
 
     def test_transcribe_kwargs_and_filtering(self):
         engine, result = self.run_engine(["Xin chào", "x", "x", "x", "ghiền mì gõ"])
-        model = FakeModel.instances[0]
+        model = engine.model
+        assert isinstance(model, FakeModel)
         self.assertEqual(model.name, "large-v3-turbo")
         self.assertEqual(model.init_kwargs["compute_type"], "int8")
         kwargs = model.calls[0][1]

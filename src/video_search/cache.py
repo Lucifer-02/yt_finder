@@ -9,9 +9,13 @@ from time import perf_counter
 
 import numpy as np
 
-from .lexical import accented_tokens, folded_tokens, fts_expression
+from .lexical import LEXICAL_VERSION, accented_tokens, folded_tokens, fts_expression
 
 logger = logging.getLogger(__name__)
+
+LEXICAL_WINDOWS = f"lexical_windows_v{LEXICAL_VERSION}"
+LEXICAL_ROWS = f"lexical_rows_v{LEXICAL_VERSION}"
+LEXICAL_STATE = f"lexical-v{LEXICAL_VERSION}"
 
 
 def lexical_signature(passages) -> str:
@@ -30,7 +34,7 @@ class EmbeddingStore:
             ":memory:" if path == ":memory:" else str(db_path), timeout=60
         )
         self.db.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS embedding_vectors (
                 model TEXT NOT NULL, config TEXT NOT NULL, text_hash TEXT NOT NULL,
                 dimension INTEGER NOT NULL, vector BLOB NOT NULL,
@@ -39,9 +43,9 @@ class EmbeddingStore:
                 config TEXT NOT NULL, text_hash TEXT NOT NULL, chunks TEXT NOT NULL,
                 PRIMARY KEY (config, text_hash));
             CREATE TABLE IF NOT EXISTS search_state (name TEXT PRIMARY KEY, value TEXT);
-            CREATE VIRTUAL TABLE IF NOT EXISTS lexical_windows_v5 USING fts5(
+            CREATE VIRTUAL TABLE IF NOT EXISTS {LEXICAL_WINDOWS} USING fts5(
                 accented, folded, tokenize="unicode61 remove_diacritics 0");
-            CREATE TABLE IF NOT EXISTS lexical_rows_v5 (
+            CREATE TABLE IF NOT EXISTS {LEXICAL_ROWS} (
                 id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
                 position INTEGER NOT NULL);
             """
@@ -145,14 +149,14 @@ class EmbeddingStore:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT value FROM search_state WHERE name='lexical-v5'"
+                "SELECT value FROM search_state WHERE name=?", (LEXICAL_STATE,)
             ).fetchone()
             if row is None or row[0] != fingerprint:
                 added = 0
                 current = {
                     key: (rowid, position)
                     for key, rowid, position in self.db.execute(
-                        "SELECT key,id,position FROM lexical_rows_v5"
+                        f"SELECT key,id,position FROM {LEXICAL_ROWS}"
                     )
                 }
                 positions = []
@@ -165,11 +169,11 @@ class EmbeddingStore:
                     added += 1
                     indexed = passage["text"] + " " + passage["title"]
                     cursor = self.db.execute(
-                        "INSERT INTO lexical_rows_v5(key,position) VALUES(?,?)",
+                        f"INSERT INTO {LEXICAL_ROWS}(key,position) VALUES(?,?)",
                         (key, unique_pos),
                     )
                     self.db.execute(
-                        "INSERT INTO lexical_windows_v5(rowid,accented,folded) "
+                        f"INSERT INTO {LEXICAL_WINDOWS}(rowid,accented,folded) "
                         "VALUES(?,?,?)",
                         (
                             cursor.lastrowid,
@@ -178,16 +182,16 @@ class EmbeddingStore:
                         ),
                     )
                 self.db.executemany(
-                    "UPDATE lexical_rows_v5 SET position=? WHERE id=?", positions
+                    f"UPDATE {LEXICAL_ROWS} SET position=? WHERE id=?", positions
                 )
                 removed = [(value[0],) for value in current.values()]
                 self.db.executemany(
-                    "DELETE FROM lexical_windows_v5 WHERE rowid=?", removed
+                    f"DELETE FROM {LEXICAL_WINDOWS} WHERE rowid=?", removed
                 )
-                self.db.executemany("DELETE FROM lexical_rows_v5 WHERE id=?", removed)
+                self.db.executemany(f"DELETE FROM {LEXICAL_ROWS} WHERE id=?", removed)
                 self.db.execute(
-                    "INSERT OR REPLACE INTO search_state VALUES('lexical-v5',?)",
-                    (fingerprint,),
+                    "INSERT OR REPLACE INTO search_state VALUES(?,?)",
+                    (LEXICAL_STATE, fingerprint),
                 )
                 logger.info(
                     "BM25 index updated: windows=%d added=%d removed=%d repositioned=%d",
@@ -204,9 +208,9 @@ class EmbeddingStore:
                     extra={"phase": "lexical_index_reuse"},
                 )
             for key, score in self.db.execute(
-                "SELECT r.key,bm25(lexical_windows_v5) FROM lexical_windows_v5 "
-                "JOIN lexical_rows_v5 r ON r.id=lexical_windows_v5.rowid "
-                "WHERE lexical_windows_v5 MATCH ?",
+                f"SELECT r.key,bm25({LEXICAL_WINDOWS}) FROM {LEXICAL_WINDOWS} "
+                f"JOIN {LEXICAL_ROWS} r ON r.id={LEXICAL_WINDOWS}.rowid "
+                f"WHERE {LEXICAL_WINDOWS} MATCH ?",
                 (expression,),
             ):
                 bm = -score

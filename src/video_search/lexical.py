@@ -4,6 +4,8 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+# Bump when tokenization or normalization changes: it names the derived BM25 index.
+LEXICAL_VERSION = 5
 _WORD = re.compile(r"\w+")
 _TONES = "\u0300\u0301\u0303\u0309\u0323"
 _COMBINING = "\u0300-\u036f"
@@ -44,8 +46,9 @@ def query_tokenizer(query: str) -> Callable[[str], list[str]]:
 
 def fts_expression(query: str, keyword: bool) -> str:
     """FTS5 MATCH expression over the accented or folded column."""
-    tokenize = query_tokenizer(query)
-    column = "accented" if tokenize is accented_tokens else "folded"
+    accented = is_accented(query)
+    tokenize = accented_tokens if accented else folded_tokens
+    column = "accented" if accented else "folded"
 
     def phrase(words: list[str]) -> str:
         return f'{column} : "{" ".join(words)}"'
