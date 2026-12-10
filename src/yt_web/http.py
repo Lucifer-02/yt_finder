@@ -157,9 +157,11 @@ def create_http_app(
         started = False
         loop = asyncio.get_running_loop()
 
+        hub = log_session.hub
+
         def close_streams() -> None:
             with suppress(RuntimeError):
-                loop.call_soon_threadsafe(log_session.hub.close)
+                loop.call_soon_threadsafe(hub.close)
 
         app.state.close_streams = close_streams
         try:

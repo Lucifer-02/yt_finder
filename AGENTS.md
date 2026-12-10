@@ -21,7 +21,7 @@
 - Hợp đồng SQLite v2 và cache nằm trong [ARCHITECTURE.md](ARCHITECTURE.md): collector chỉ migrate schema đã biết, search chỉ đọc và không migrate input. Inventory commit trước tải, transcript+parts cùng transaction; refresh lỗi giữ bản cũ. Cache/search/state/log/report phải khác input, kể cả symlink/hardlink và SQLite sidecars.
 - Không tự xóa dữ liệu lưu bền, cache, model hoặc database. Audio tạm phải được dọn theo lifecycle generate khi thành công/lỗi/Ctrl+C. Đổi chuẩn hóa/mã hóa phải tăng phiên bản cache liên quan. Test fixture search tạo schema độc lập với triển khai collector.
 - Giữ xử lý đồng bộ, search session dùng tuần tự trên luồng tạo/đóng SQLite. Web có một chủ sở hữu state DB, queued tiếp tục sau restart/running chuyển interrupted; generate nhường GPU bằng cách đóng search worker và dùng khóa chung. Giữ cleanup nhóm tiến trình/audio cho shutdown có thể xử lý.
-- Core dùng stdlib logging/callback có cấu trúc; lỗi callback collector là `EventDeliveryError`, không là lỗi nguồn. Ứng dụng sở hữu handler/rotation; không ghi query/transcript/vector/credential vào log hoặc log vào DB nghiệp vụ. Không tắt cảnh báo Pyrefly hàng loạt.
+- Core dùng stdlib logging/callback có cấu trúc; lỗi callback collector là `EventDeliveryError`, không là lỗi nguồn. Ứng dụng sở hữu handler/rotation; không ghi query/transcript/vector/credential vào log hoặc log vào DB nghiệp vụ. Không tắt cảnh báo ty hàng loạt.
 
 ## Xác minh và tài liệu
 

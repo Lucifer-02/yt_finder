@@ -255,7 +255,7 @@ class YouTube:
         info = self._extract(url, noplaylist=False, extract_flat=True)
         if not info or "entries" not in info:
             raise SourceError("Could not list videos for this URL.")
-        entries = {}
+        entries: dict[str, dict[str, Any]] = {}
         for e in info.get("entries") or []:
             if (
                 e

@@ -153,7 +153,7 @@ Sau `uv sync --all-extras`, kiểm tra từ cùng môi trường root:
 ```bash
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
-uv run --locked pyrefly check --python-interpreter-path .venv/bin/python --min-severity=warn
+uv run --locked ty check
 uv run --locked python -m unittest tests.test_applications tests.test_core tests.test_filtering tests.test_moments tests.test_search tests.test_services tests.test_corpus_v2 tests.test_workflows tests.test_interactive tests.test_cli_logging tests.test_search_logging tests.test_collector tests.test_collector_logging tests.test_collector_migration tests.test_collection_resilience tests.test_video_collection tests.test_playlist_collection -q
 ```
 
