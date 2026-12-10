@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -11,6 +12,9 @@ import unittest
 from pathlib import Path
 
 from tests.sqlite_fixture import SQLiteFixture
+from video_search.models import RERANKERS
+from yt_cli.search import parser as search_parser
+from yt_cli.search import print_results
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".venv" / "bin"
@@ -429,6 +433,189 @@ class CLISubprocessTests(unittest.TestCase):
                     )
                     self.assertIn("Log files must differ", process.stderr)
         self.assertFalse(Path(str(self.source) + "-journal").exists())
+
+    def test_search_new_flags_validation_and_help(self):
+        help_out = self.run_cli("search", "--help").stdout
+        for flag in (
+            "--reranker",
+            "--rerank-top",
+            "--min-rerank-score",
+            "--window-seconds",
+            "--stride-seconds",
+        ):
+            self.assertIn(flag, help_out)
+
+        for arguments in (
+            ["insulin", "--mode", "keyword", "--reranker", "mmarco"],
+            ["insulin", "--mode", "semantic", "--reranker", "mmarco"],
+            ["insulin", "--mode", "hybrid", "--no-rerank", "--reranker", "mmarco"],
+            ["insulin", "--mode", "keyword", "--min-rerank-score", "0.5"],
+            ["insulin", "--mode", "hybrid", "--no-rerank", "--min-rerank-score", "0.5"],
+            ["insulin", "--mode", "hybrid", "--min-rerank-score", "nan"],
+            ["insulin", "--mode", "hybrid", "--min-rerank-score", "inf"],
+            ["insulin", "--mode", "keyword", "--window-seconds", "0"],
+            ["insulin", "--mode", "keyword", "--stride-seconds", "0"],
+            [
+                "insulin",
+                "--mode",
+                "keyword",
+                "--window-seconds",
+                "30",
+                "--stride-seconds",
+                "40",
+            ],
+            ["insulin", "--mode", "keyword", "--window-seconds", "nan"],
+        ):
+            with self.subTest(arguments=arguments):
+                process = self.search(*arguments, expected=1)
+                self.assertEqual(process.stdout, "")
+                self.assertIn("Error:", process.stderr)
+                self.assertFalse(self.cache.exists())
+
+        bad_top = self.search(
+            "insulin", "--mode", "keyword", "--rerank-top", "0", expected=2
+        )
+        self.assertIn("--rerank-top", bad_top.stderr)
+        self.assertFalse(self.cache.exists())
+
+    def test_window_stride_and_focus_presentation_in_cli(self):
+        # Create a separate DB with multiple segments inside a single window so focus differs from start.
+        refined_db = self.cwd / "refined.sqlite3"
+        with contextlib.closing(SQLiteFixture(refined_db)) as fixture:
+            fixture.db.executescript("""
+                INSERT INTO channels VALUES('c','Kênh','https://www.youtube.com/@c');
+                INSERT INTO videos VALUES('v1','c','Video kiểm thử','');
+                INSERT INTO transcripts VALUES('v1','vi','youtube','manual','','2026-01-01');
+                INSERT INTO transcript_parts VALUES('v1','vi','youtube','manual',0,0,10,'Mở đầu giới thiệu chung về chương trình.');
+                INSERT INTO transcript_parts VALUES('v1','vi','youtube','manual',1,10,10,'Phần hai nói về thói quen sinh hoạt.');
+                INSERT INTO transcript_parts VALUES('v1','vi','youtube','manual',2,20,10,'Kháng insulin là nguyên nhân chính.');
+            """)
+        json_out = self.run_cli(
+            "search",
+            "kháng insulin",
+            "--mode",
+            "keyword",
+            "--window-seconds",
+            "60",
+            "--stride-seconds",
+            "30",
+            "--json",
+            "--db",
+            refined_db,
+            "--search-db",
+            self.cache,
+            "--log-file",
+            self.log,
+            "--offline",
+        ).stdout
+        payload = json.loads(json_out)
+        moment = payload["results"][0]["moments"][0]
+        self.assertEqual(moment["start"], 0.0)
+        self.assertEqual(moment["focus"], 10.0)
+        self.assertTrue(moment["url"].endswith("&t=10s"))
+
+        text_out = self.run_cli(
+            "search",
+            "kháng insulin",
+            "--mode",
+            "keyword",
+            "--window-seconds",
+            "60",
+            "--stride-seconds",
+            "30",
+            "--db",
+            refined_db,
+            "--search-db",
+            self.cache,
+            "--log-file",
+            self.log,
+            "--offline",
+        ).stdout
+        self.assertIn("Đoạn 1 · phút 0:00–0:30 · xem từ 0:10", text_out)
+        self.assertIn("&t=10s", text_out)
+
+        # Narrower window changes window boundaries without loading models.
+        narrow_payload = json.loads(
+            self.run_cli(
+                "search",
+                "kháng insulin",
+                "--mode",
+                "keyword",
+                "--window-seconds",
+                "15",
+                "--stride-seconds",
+                "15",
+                "--json",
+                "--db",
+                refined_db,
+                "--search-db",
+                self.cache,
+                "--log-file",
+                self.log,
+                "--offline",
+            ).stdout
+        )
+        self.assertEqual(narrow_payload["results"][0]["moments"][0]["start"], 20.0)
+        self.assertEqual(narrow_payload["results"][0]["moments"][0]["focus"], 20.0)
+
+        log_text = self.log.read_text(encoding="utf-8")
+        self.assertIn("reranker=", log_text)
+        self.assertIn("rerank_top=40", log_text)
+        self.assertNotIn("kháng insulin", log_text)
+
+    def test_print_results_json_reflects_selected_reranker_and_text_focus(self):
+        sample = [
+            {
+                "video_id": "v1",
+                "channel_id": "c1",
+                "channel_title": "Kênh",
+                "title": "Tiêu đề",
+                "transcript_source": "youtube",
+                "source_mode": "manual",
+                "language": "vi",
+                "transcript_config": "",
+                "start": 60.0,
+                "end": 120.0,
+                "focus": 95.0,
+                "text": "Đoạn nội dung",
+                "score": 0.5,
+                "similarity": 0.8,
+                "url": "https://www.youtube.com/watch?v=v1&t=95s",
+                "moments": [
+                    {
+                        "start": 60.0,
+                        "end": 120.0,
+                        "focus": 95.0,
+                        "text": "Đoạn nội dung",
+                        "score": 0.5,
+                        "similarity": 0.8,
+                        "url": "https://www.youtube.com/watch?v=v1&t=95s",
+                    }
+                ],
+            }
+        ]
+        args = search_parser().parse_args(
+            ["q", "--mode", "hybrid", "--reranker", "bge-m3", "--json"]
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_results(sample, args, "c1", "q")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["reranker"], RERANKERS["bge-m3"])
+
+        args_no_rerank = search_parser().parse_args(
+            ["q", "--mode", "hybrid", "--no-rerank", "--json"]
+        )
+        out_no_rerank = io.StringIO()
+        with contextlib.redirect_stdout(out_no_rerank):
+            print_results(sample, args_no_rerank, "c1", "q")
+        self.assertIsNone(json.loads(out_no_rerank.getvalue())["reranker"])
+
+        args_text = search_parser().parse_args(["q", "--mode", "hybrid"])
+        out_text = io.StringIO()
+        with contextlib.redirect_stdout(out_text):
+            print_results(sample, args_text, "c1", "q")
+        self.assertIn("Đoạn 1 · phút 1:00–2:00 · xem từ 1:35", out_text.getvalue())
 
 
 if __name__ == "__main__":

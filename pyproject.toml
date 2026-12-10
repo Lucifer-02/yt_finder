@@ -1,6 +1,6 @@
 [project]
 name = "yt-finder"
-version = "0.1.0"
+version = "0.2.1"
 description = "YouTube transcript collection and search with CLI and local web applications"
 requires-python = ">=3.13"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "numpy>=2,<3",
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
+    "sentencepiece>=0.2,<1",
 ]
 
 [project.scripts]
@@ -24,7 +25,7 @@ whisper = ["faster-whisper>=1.2,<2", "av>=11,<19"]
 gpu = ["nvidia-cublas-cu12>=12,<13", "nvidia-cudnn-cu12>=9,<10"]
 
 [dependency-groups]
-dev = ["ruff", "pyrefly", "types-yt-dlp", "httpx"]
+dev = ["ruff", "ty", "types-yt-dlp", "httpx"]
 whisper = ["faster-whisper>=1.2,<2", "av>=11,<19"]
 gpu = ["nvidia-cublas-cu12>=12,<13", "nvidia-cudnn-cu12>=9,<10"]
 
@@ -41,7 +42,8 @@ module-name = ["transcript_collector", "video_search", "yt_cli", "yt_web", "yt_w
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "SIM"]
 
-[tool.pyrefly]
-project-includes = ["src/**/*.py", "tests/**/*.py"]
-search-path = ["src", "."]
-check-unannotated-defs = true
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.environment]
+root = ["./src", "."]

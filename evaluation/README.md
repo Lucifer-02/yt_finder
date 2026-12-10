@@ -41,18 +41,44 @@ chỉ rõ language/source_mode; source chỉ youtube/generate, không ghép bằ
 khác phiên bản transcript. Công cụ kiểm tra evidence và báo nếu transcript đổi.
 
 Để dùng lại snapshot, đặt `corpus_file="data/evaluation/gpu-2048.corpus.jsonl"`
-trong request; `rerank=True` bật Cross-Encoder và `offline=True` chỉ dùng model
+trong request; `rerank=True` bật Cross-Encoder (chọn `reranker`, `rerank_top`,
+`min_rerank_score`) và `offline=True` chỉ dùng model
 đã có trên máy.
+
+`models` nhận khóa trong `video_search.models.MODELS`: `minilm`, `e5-small`, `qwen3`,
+`jina-v5`, `embeddinggemma`, `bge-m3`, `vi-embedding` (AITeamVN), `halong` (gốc e5 nhưng
+không dùng prefix). `reranker` (khi `rerank=True`) nhận `bge-m3` (mặc định,
+bge-reranker-v2-m3), `mmarco` hoặc `vi` (AITeamVN/Vietnamese_Reranker); report ghi id HF đã chọn.
+Mọi model bị giới hạn 512 token; Cross-Encoder trả logit thô (không sigmoid) để
+reranker logit lớn không bão hòa thành điểm bằng nhau.
 
 ## Thuật toán và diễn giải
 
-Đánh giá snapshot dùng hybrid embedding+BM25/RRF và rerank tùy chọn.
-Eval mặc định **một cửa sổ/video**, không là phép đo tính năng nhiều đoạn mặc định
-3/video của search.
+Đánh giá snapshot dùng hybrid embedding+BM25/RRF và rerank tùy chọn, đi qua cùng
+đường xếp hạng với search: `moments_per_video` mặc định 3 (như production; đổi bằng
+`EvaluationRequest.moments_per_video`), nên xếp hạng video có corroboration nhiều
+đoạn, `--top` tính video, và description prior cấp video chạy nếu snapshot có
+`description`. Mỗi report (`report_version: 2`) có khối `ranking_path` ghi rõ phần
+đã đo và chưa đo; không diễn giải số cũ (một đoạn/video) cùng số mới.
+
+Chưa khớp production, luôn ghi trong `ranking_path`:
+
+- `focus_refinement` (`t=` theo segment): snapshot chỉ có cửa sổ đã đông lạnh,
+  không có segment, nên bước này không chạy (`not_measured`). Metric dùng
+  `start`/`end` của cửa sổ nên không bị ảnh hưởng, nhưng URL `t=` không được kiểm.
+- `description_prior.status`: `active` (mọi video có mô tả), `partial`,
+  `unavailable_all_descriptions_empty` hoặc `unavailable_snapshot_has_no_description_field`
+  (snapshot cũ không có trường `description`; ranking không có prior, cần tạo lại
+  snapshot để đo). Kèm số video và số video có mô tả; cảnh báo log không chứa nội dung.
+- `rerank` mặc định tắt trong `EvaluationRequest` (production mặc định bật bge-m3);
+  bật `rerank=True` để so sánh sát production. `window_seconds`/`stride_seconds`
+  là giá trị lúc tạo snapshot, không đổi được khi chạy lại từ `corpus_file`.
 
 - `known_video_hit@5`, MRR/nDCG: tìm lại video tham chiếu trong top; nhãn chưa đầy đủ.
-- `known_moment_hit@5`: giao với bằng chứng ít nhất 10 giây, hoặc nửa độ dài nếu
-  bằng chứng ngắn hơn 20 giây.
+- `known_moment_hit@5`: có ít nhất một đoạn trong các đoạn hiển thị của top video
+  giao với bằng chứng ít nhất 10 giây, hoặc nửa độ dài nếu bằng chứng ngắn hơn
+  20 giây. Tính theo biên cửa sổ start/end, không theo `focus`.
+  `known_top_moment_hit@5` chỉ xét đoạn đầu của mỗi video (số đo cũ).
 - `negative_false_return_rate`: tỷ lệ câu ngoài chủ đề vẫn có ứng viên; chưa đặt
   ngưỡng mặc định nên có thể cao. Nhãn âm cũng cần duyệt trước hiệu chỉnh sản phẩm.
 - Mỗi model chạy tiến trình riêng; thời gian chuẩn bị gồm nạp model/chia/cache.
@@ -76,4 +102,9 @@ Cấu hình model tham chiếu: [MiniLM/token budget](https://huggingface.co/sen
 [E5/prefix](https://huggingface.co/intfloat/multilingual-e5-small),
 [Qwen3](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B),
 [Jina v5](https://huggingface.co/jinaai/jina-embeddings-v5-text-small-retrieval),
-[mMARCO reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1).
+[mMARCO reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1),
+[BGE-M3](https://huggingface.co/BAAI/bge-m3),
+[Vietnamese_Embedding](https://huggingface.co/AITeamVN/Vietnamese_Embedding),
+[Halong](https://huggingface.co/hiieu/halong_embedding),
+[bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3),
+[Vietnamese_Reranker](https://huggingface.co/AITeamVN/Vietnamese_Reranker).

@@ -11,6 +11,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+
+from tests.fakes import fake_model, fake_reranker
+from tests.sqlite_fixture import SQLiteFixture
 from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.youtube import (
     YouTube,
@@ -22,9 +25,6 @@ from video_search.documents import Window
 from video_search.filtering import VideoFilter
 from video_search.search import SearchEngine, lexical_scores, search
 from yt_cli.search import main as search_main
-
-from tests.fakes import fake_model, fake_reranker
-from tests.sqlite_fixture import SQLiteFixture
 
 
 class ToolTests(unittest.TestCase):
@@ -224,7 +224,8 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(first[0]["start"], 120)
             self.assertTrue(first[0]["url"].endswith("&t=120s"))
             self.assertEqual(first, second)
-            self.assertEqual(model.encode.call_count, 3)
+            # Windows, query, focus spans (cached on the second search), query.
+            self.assertEqual(model.encode.call_count, 4)
 
     def test_keyword_score_supports_vietnamese_without_diacritics(self):
         self.save("v", [Segment("giải thích hố đen", 0, 5)])
@@ -258,7 +259,8 @@ class ToolTests(unittest.TestCase):
                     )[0]["text"],
                     "new",
                 )
-            self.assertEqual(model.encode.call_count, 2)
+            # Window, query and one focus-span encode.
+            self.assertEqual(model.encode.call_count, 3)
 
     def test_partial_embedding_progress_is_cached(self):
         passages: list[Window] = [
@@ -325,7 +327,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["results"][0]["video_id"], "v")
         with contextlib.closing(sqlite3.connect(cache_path)) as conn:
             self.assertEqual(
-                conn.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 1
+                conn.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 2
             )
 
     def test_same_source_and_cache_file_rejected(self):

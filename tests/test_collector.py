@@ -318,9 +318,15 @@ class CollectorTests(unittest.TestCase):
         transcriber.model = Mock()
         transcriber.model.transcribe.return_value = (
             iter([SimpleNamespace(text=" speech ", start=2, end=4)]),
-            SimpleNamespace(language="en"),
+            SimpleNamespace(language="en", duration_after_vad=2),
         )
-        with patch.dict("sys.modules", {"faster_whisper": Mock()}):
+        with (
+            patch.dict("sys.modules", {"faster_whisper": Mock()}),
+            patch(
+                "transcript_collector.engines.whisper.split_audio",
+                return_value=[(0.0, Mock())],
+            ),
+        ):
             self.assertEqual(
                 transcriber.transcript("audio.webm"), [Segment("speech", 2, 2)]
             )

@@ -52,7 +52,7 @@ def collect(
     transcriber = (
         create_engine(
             request.engine or "whisper",
-            request.engine_model or "medium",
+            request.engine_model,
             request.device,
         )
         if request.mode == "generate"

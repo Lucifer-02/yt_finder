@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from .documents import validate_windowing
 from .filtering import VideoFilters
+from .models import DEFAULT_RERANKER, DEFAULT_RERANKER_KEY, resolve_reranker
 from .predicate import compile_where
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
@@ -23,6 +25,10 @@ class SearchConfig:
     device: str | None = None
     mode: str = "hybrid"
     rerank: bool | None = None
+    reranker: str = DEFAULT_RERANKER_KEY
+    rerank_top: int = 40
+    window_seconds: float = 60.0
+    stride_seconds: float = 30.0
     where: str | None = None
 
     @property
@@ -31,6 +37,20 @@ class SearchConfig:
         if self.rerank is None:
             return self.mode == "hybrid"
         return self.rerank
+
+    @property
+    def resolved_reranker(self) -> str | None:
+        return resolve_reranker(self.reranker) if self.use_rerank else None
+
+    def validate_reranking(self) -> None:
+        """Reject reranker options that the selected mode or rerank switch would ignore."""
+        # Compare normalized models so aliases and full names behave identically; the
+        # default model is indistinguishable from "unspecified" and stays accepted.
+        custom_reranker = resolve_reranker(self.reranker) != DEFAULT_RERANKER
+        if self.mode != "hybrid" and (self.rerank is True or custom_reranker):
+            raise ValueError("Reranking is only available for hybrid search.")
+        if custom_reranker and self.rerank is False:
+            raise ValueError("A reranker model requires reranking to be enabled.")
 
     def filters(self) -> VideoFilters:
         return VideoFilters(
@@ -58,8 +78,12 @@ class SearchConfig:
             compile_where(self.where)
         if self.mode not in {"hybrid", "semantic", "keyword", "exact"}:
             raise ValueError("Choose hybrid, semantic, keyword, or exact search mode.")
-        if self.mode != "hybrid" and self.rerank is True:
-            raise ValueError("Reranking is only available for hybrid search.")
+        if not self.reranker.strip():
+            raise ValueError("Reranker model cannot be empty.")
+        self.validate_reranking()
+        if self.rerank_top < 1:
+            raise ValueError("Rerank top must be greater than zero.")
+        validate_windowing(self.window_seconds, self.stride_seconds)
         if self.batch_size < 1:
             raise ValueError("Batch size must be greater than zero.")
         if not self.model.strip():

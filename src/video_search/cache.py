@@ -1,24 +1,49 @@
 """Search-owned binary vectors, token splits and full-text index."""
 
+import contextlib
 import hashlib
 import json
 import logging
 import re
 import sqlite3
-import unicodedata
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 
+from .lexical import LEXICAL_VERSION, accented_tokens, folded_tokens, fts_expression
+
 logger = logging.getLogger(__name__)
 
+LEXICAL_WINDOWS = f"lexical_windows_v{LEXICAL_VERSION}"
+LEXICAL_ROWS = f"lexical_rows_v{LEXICAL_VERSION}"
+LEXICAL_STATE = f"lexical-v{LEXICAL_VERSION}"
+# Tables owned by a transcript database; a vector cache must never share a file with them.
+TRANSCRIPT_TABLES = frozenset({"channels", "videos", "transcripts", "transcript_parts"})
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+_HASHTAG_LINE_RE = re.compile(r"^(?:#\S+\s*)+$")
+_DECORATION_LINE_RE = re.compile(r"^[\W_]+$")
 
-def tokens(text: str) -> list[str]:
-    normalized = unicodedata.normalize("NFKD", text.casefold()).replace("đ", "d")
-    return re.findall(
-        r"\w+", "".join(c for c in normalized if not unicodedata.combining(c))
-    )
+
+def clean_description(text: str, max_chars: int = 240) -> str:
+    """Extract a concise, link-free snippet from a video description."""
+    if not text or not text.strip():
+        return ""
+    lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = _URL_RE.sub("", raw_line).strip()
+        if (
+            not line
+            or _HASHTAG_LINE_RE.fullmatch(line)
+            or _DECORATION_LINE_RE.fullmatch(line)
+        ):
+            continue
+        lines.append(line)
+    compact = " ".join(" ".join(lines).split())
+    if len(compact) <= max_chars:
+        return compact
+    trimmed = compact[:max_chars].rsplit(" ", 1)[0].strip()
+    return trimmed or compact[:max_chars]
 
 
 def lexical_signature(passages) -> str:
@@ -28,16 +53,48 @@ def lexical_signature(passages) -> str:
     return signature.hexdigest()
 
 
+def _reject_transcript_database(db_path: Path) -> None:
+    """Refuse a transcript database before any read-write open can touch it."""
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=60)
+        ) as probe:
+            names = {
+                row[0]
+                for row in probe.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+    except sqlite3.Error:
+        return  # Not readable as SQLite; the read-write open reports the real error.
+    if names & TRANSCRIPT_TABLES:
+        raise ValueError(
+            "The vector cache points at a transcript database; "
+            "choose a separate cache file."
+        )
+
+
 class EmbeddingStore:
     def __init__(self, path: str):
         db_path = Path(path).expanduser().resolve()
         if path != ":memory:":
             db_path.parent.mkdir(parents=True, exist_ok=True)
+            if db_path.exists():
+                _reject_transcript_database(db_path)
         self.db = sqlite3.connect(
             ":memory:" if path == ":memory:" else str(db_path), timeout=60
         )
+        # Content-key positions of the last indexed passage list, by fingerprint.
+        self._position_cache: tuple[str, int, dict[str, list[int]]] | None = None
+        try:
+            self._create_tables()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _create_tables(self) -> None:
         self.db.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS embedding_vectors (
                 model TEXT NOT NULL, config TEXT NOT NULL, text_hash TEXT NOT NULL,
                 dimension INTEGER NOT NULL, vector BLOB NOT NULL,
@@ -46,8 +103,9 @@ class EmbeddingStore:
                 config TEXT NOT NULL, text_hash TEXT NOT NULL, chunks TEXT NOT NULL,
                 PRIMARY KEY (config, text_hash));
             CREATE TABLE IF NOT EXISTS search_state (name TEXT PRIMARY KEY, value TEXT);
-            CREATE VIRTUAL TABLE IF NOT EXISTS lexical_windows USING fts5(text);
-            CREATE TABLE IF NOT EXISTS lexical_rows (
+            CREATE VIRTUAL TABLE IF NOT EXISTS {LEXICAL_WINDOWS} USING fts5(
+                accented, folded, tokenize="unicode61 remove_diacritics 0");
+            CREATE TABLE IF NOT EXISTS {LEXICAL_ROWS} (
                 id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
                 position INTEGER NOT NULL);
             """
@@ -122,37 +180,10 @@ class EmbeddingStore:
                 ],
             )
 
-    def lexical_scores(
-        self,
-        query: str,
-        passages,
-        fingerprint: str | None = None,
-        *,
-        keyword_query: bool = False,
-    ) -> np.ndarray:
-        """Synchronize and query FTS5 atomically across search processes."""
-        started = perf_counter()
-        scores = np.zeros(len(passages), dtype=np.float32)
-        terms = list(dict.fromkeys(tokens(query)))
-        if not terms or not passages:
-            return scores
-        if keyword_query:
-            if query.count('"') % 2:
-                raise ValueError("Close the double quote around the search phrase.")
-            clauses = []
-            for phrase, word in re.findall(r'"([^"]*)"|([^\s"]+)', query):
-                normalized = tokens(phrase or word)
-                if normalized:
-                    if phrase:
-                        clauses.append('"' + " ".join(normalized) + '"')
-                    else:
-                        clauses.extend('"' + term + '"' for term in normalized)
-            expression = " AND ".join(dict.fromkeys(clauses))
-        else:
-            expression = " OR ".join('"' + t + '"' for t in terms)
-        if not expression:
-            return scores
-        fingerprint = fingerprint or lexical_signature(passages)
+    def _index_passages(
+        self, fingerprint: str, passages
+    ) -> tuple[dict[str, list[int]], list[tuple[str, dict]]]:
+        """Group identical passages by content key and remember the mapping."""
         key_to_positions: dict[str, list[int]] = {}
         unique_passages: list[tuple[str, dict]] = []
         for pos, passage in enumerate(passages):
@@ -164,21 +195,51 @@ class EmbeddingStore:
                 unique_passages.append((key, passage))
             else:
                 key_to_positions[key].append(pos)
+        self._position_cache = (fingerprint, len(passages), key_to_positions)
+        return key_to_positions, unique_passages
+
+    def lexical_scores(
+        self,
+        query: str,
+        passages,
+        fingerprint: str | None = None,
+        *,
+        keyword_query: bool = False,
+    ) -> np.ndarray:
+        """Synchronize and query FTS5 atomically across search processes."""
+        started = perf_counter()
+        scores = np.zeros(len(passages), dtype=np.float32)
+        expression = fts_expression(query, keyword_query)
+        if not expression or not passages:
+            return scores
+        cached = self._position_cache
+        unique_passages = None
+        if (
+            fingerprint is not None
+            and cached is not None
+            and cached[:2] == (fingerprint, len(passages))
+        ):
+            key_to_positions = cached[2]
+        else:
+            fingerprint = fingerprint or lexical_signature(passages)
+            key_to_positions, unique_passages = self._index_passages(
+                fingerprint, passages
+            )
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT value FROM search_state WHERE name='lexical-v2'"
+                "SELECT value FROM search_state WHERE name=?", (LEXICAL_STATE,)
             ).fetchone()
             if row is None or row[0] != fingerprint:
+                if unique_passages is None:
+                    key_to_positions, unique_passages = self._index_passages(
+                        fingerprint, passages
+                    )
                 added = 0
-                if row is None:
-                    # Upgrade the derived FTS index once; retain old vector tables.
-                    self.db.execute("DELETE FROM lexical_windows")
-                    self.db.execute("DELETE FROM lexical_rows")
                 current = {
                     key: (rowid, position)
                     for key, rowid, position in self.db.execute(
-                        "SELECT key,id,position FROM lexical_rows"
+                        f"SELECT key,id,position FROM {LEXICAL_ROWS}"
                     )
                 }
                 positions = []
@@ -189,28 +250,31 @@ class EmbeddingStore:
                             positions.append((unique_pos, existing[0]))
                         continue
                     added += 1
+                    indexed = passage["text"] + " " + passage["title"]
                     cursor = self.db.execute(
-                        "INSERT INTO lexical_rows(key,position) VALUES(?,?)",
+                        f"INSERT INTO {LEXICAL_ROWS}(key,position) VALUES(?,?)",
                         (key, unique_pos),
                     )
                     self.db.execute(
-                        "INSERT INTO lexical_windows(rowid,text) VALUES(?,?)",
+                        f"INSERT INTO {LEXICAL_WINDOWS}(rowid,accented,folded) "
+                        "VALUES(?,?,?)",
                         (
                             cursor.lastrowid,
-                            " ".join(tokens(passage["text"] + " " + passage["title"])),
+                            " ".join(accented_tokens(indexed)),
+                            " ".join(folded_tokens(indexed)),
                         ),
                     )
                 self.db.executemany(
-                    "UPDATE lexical_rows SET position=? WHERE id=?", positions
+                    f"UPDATE {LEXICAL_ROWS} SET position=? WHERE id=?", positions
                 )
                 removed = [(value[0],) for value in current.values()]
                 self.db.executemany(
-                    "DELETE FROM lexical_windows WHERE rowid=?", removed
+                    f"DELETE FROM {LEXICAL_WINDOWS} WHERE rowid=?", removed
                 )
-                self.db.executemany("DELETE FROM lexical_rows WHERE id=?", removed)
+                self.db.executemany(f"DELETE FROM {LEXICAL_ROWS} WHERE id=?", removed)
                 self.db.execute(
-                    "INSERT OR REPLACE INTO search_state VALUES('lexical-v2',?)",
-                    (fingerprint,),
+                    "INSERT OR REPLACE INTO search_state VALUES(?,?)",
+                    (LEXICAL_STATE, fingerprint),
                 )
                 logger.info(
                     "BM25 index updated: windows=%d added=%d removed=%d repositioned=%d",
@@ -227,17 +291,16 @@ class EmbeddingStore:
                     extra={"phase": "lexical_index_reuse"},
                 )
             for key, score in self.db.execute(
-                "SELECT r.key,bm25(lexical_windows) FROM lexical_windows "
-                "JOIN lexical_rows r ON r.id=lexical_windows.rowid "
-                "WHERE lexical_windows MATCH ?",
+                f"SELECT r.key,bm25({LEXICAL_WINDOWS}) FROM {LEXICAL_WINDOWS} "
+                f"JOIN {LEXICAL_ROWS} r ON r.id={LEXICAL_WINDOWS}.rowid "
+                f"WHERE {LEXICAL_WINDOWS} MATCH ?",
                 (expression,),
             ):
                 bm = -score
                 for pos in key_to_positions.get(key, ()):
                     scores[pos] = bm
         logger.info(
-            "BM25 retrieval complete: terms=%d matches=%d elapsed_seconds=%.3f",
-            len(terms),
+            "BM25 retrieval complete: matches=%d elapsed_seconds=%.3f",
             np.count_nonzero(scores),
             perf_counter() - started,
             extra={"phase": "lexical_ready"},

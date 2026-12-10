@@ -12,14 +12,13 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.fakes import fake_model
+from tests.sqlite_fixture import SQLiteFixture
 from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus
 from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_cli.search import main as search_main
-
-from tests.fakes import fake_model
-from tests.sqlite_fixture import SQLiteFixture
 
 
 class FilteringTests(unittest.TestCase):
@@ -125,7 +124,8 @@ class FilteringTests(unittest.TestCase):
                         loader.assert_not_called()
         # Identical transcript text with distinct video titles produces two distinct vectors plus three queries.
         self.assertEqual(loader.call_count, 1)
-        self.assertEqual(model.encode.call_count, 5)
+        # Plus one encode of the focus spans of the returned moments.
+        self.assertEqual(model.encode.call_count, 6)
 
     def test_cli_repeated_video_id_selects_only_requested_videos(self):
         for ids, expected in (

@@ -10,7 +10,9 @@ import sys
 import textwrap
 import unicodedata
 from time import perf_counter
+from typing import Any
 
+from video_search.models import DEFAULT_RERANKER_KEY
 from video_search.search import SearchResult, result_moments
 
 from .search_session import Searcher
@@ -95,11 +97,16 @@ class InteractiveUI:
         rerank_enabled = (
             args.mode == "hybrid" and getattr(args, "rerank", None) is not False
         )
-        rerank_note = (
-            f" · Rerank: {'bật' if rerank_enabled else 'tắt'}"
-            if args.mode == "hybrid"
-            else ""
-        )
+        reranker = getattr(args, "reranker", DEFAULT_RERANKER_KEY)
+        rerank_top = getattr(args, "rerank_top", 40)
+        rerank_note = ""
+        if args.mode == "hybrid":
+            if rerank_enabled:
+                rerank_note = f" · Rerank: bật ({reranker})"
+                if rerank_top != 40:
+                    rerank_note += f" · rerank-top: {rerank_top}"
+            else:
+                rerank_note = " · Rerank: tắt"
         where = getattr(args, "where", None)
         legacy_scope = (
             f"Ngôn ngữ: {args.language or 'vi'} · Nguồn: {args.transcript_source or 'auto'} · "
@@ -121,6 +128,15 @@ class InteractiveUI:
             self.paragraph(f"Kênh: {args.channel}")
         if args.min_similarity is not None:
             self.paragraph(f"Cosine tối thiểu: {args.min_similarity}")
+        min_rerank_score = getattr(args, "min_rerank_score", None)
+        if min_rerank_score is not None:
+            self.paragraph(f"Điểm rerank tối thiểu: {min_rerank_score}")
+        window_seconds = getattr(args, "window_seconds", 60.0)
+        stride_seconds = getattr(args, "stride_seconds", 30.0)
+        if window_seconds != 60.0 or stride_seconds != 30.0:
+            self.paragraph(
+                f"Cửa sổ: {window_seconds:g}s / bước trượt: {stride_seconds:g}s"
+            )
 
     def help(self):
         print("Nhập nội dung cần tìm rồi Enter. ↑/↓: lịch sử (nếu terminal hỗ trợ).")
@@ -173,7 +189,7 @@ class InteractiveUI:
                 style="2",
             )
             print(
-                f"   Xem từ {timestamp(moment['start'])}: "
+                f"   Xem từ {timestamp(moment['focus'])}: "
                 f"{self.styled(display_text(moment['url']), '36')}"
             )
             print()
@@ -283,12 +299,21 @@ def run_interactive(engine: Searcher, args: argparse.Namespace):
         results = []
         results_query = ""
         started = perf_counter()
+        rerank_top = getattr(args, "rerank_top", 40)
+        min_rerank_score = getattr(args, "min_rerank_score", None)
+        # Defaults leave the searcher's own rerank settings in charge.
+        rerank_options: dict[str, Any] = (
+            {}
+            if min_rerank_score is None and rerank_top == 40
+            else {"rerank_top": rerank_top, "min_rerank_score": min_rerank_score}
+        )
         try:
             found = engine.search(
                 query,
                 args.top,
                 args.min_similarity,
                 moments_per_video=args.moments_per_video,
+                **rerank_options,
             )
         except (ValueError, RuntimeError, OSError, sqlite3.Error, ImportError) as exc:
             print(f"Không thể tìm: {display_text(str(exc))}", file=sys.stderr)

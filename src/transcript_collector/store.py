@@ -37,8 +37,20 @@ COLUMNS = {
 }
 
 
+# Requested `en` matches `en` and `en-*`; requested `en-US` matches only `en-US`
+# (and `en-US-*`). Shared by the cache lookup and refresh replacement.
+LANGUAGE_FAMILY_SQL = (
+    "(lower(language)=? OR substr(lower(language),1,length(?)+1)=?||'-')"
+)
+
+
+def language_in_family(language: str, requested: str) -> bool:
+    language, requested = language.casefold(), requested.casefold()
+    return language == requested or language.startswith(requested + "-")
+
+
 def identifier(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
         raise ValueError(f"Invalid identifier: {value!r}")
     return value
 
@@ -60,18 +72,16 @@ class TranscriptStore:
             if tables or version:
                 if (
                     tables != set(COLUMNS.keys())
-                    or version not in {1, SCHEMA_VERSION}
+                    or version != SCHEMA_VERSION
                     or any(
                         {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
-                        != (columns - {"source_mode"} if version == 1 else columns)
+                        != columns
                         for table, columns in COLUMNS.items()
                     )
                 ):
                     raise ValueError(
                         "Incompatible collector database; choose a new --db path. Existing data was not migrated or deleted."
                     )
-                if version == 1:
-                    self._migrate_v1()
             else:
                 self.db.executescript("""
                     BEGIN;
@@ -105,44 +115,6 @@ class TranscriptStore:
             self.db.close()
             raise
 
-    def _migrate_v1(self) -> None:
-        """Convert our known v1 contract in one transaction; preserve all segments."""
-        self.db.executescript("""
-            BEGIN IMMEDIATE;
-            CREATE TABLE transcripts_v2(video_id TEXT NOT NULL REFERENCES videos(id),
-                language TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('youtube','generate')),
-                source_mode TEXT NOT NULL, config TEXT NOT NULL, updated_at TEXT NOT NULL,
-                PRIMARY KEY(video_id,language,source,source_mode),
-                CHECK(source <> 'youtube' OR source_mode IN ('manual','auto_generated','translated','unknown')));
-            CREATE TABLE transcript_parts_v2(video_id TEXT NOT NULL, language TEXT NOT NULL,
-                source TEXT NOT NULL, source_mode TEXT NOT NULL, position INTEGER NOT NULL CHECK(position>=0),
-                start REAL NOT NULL CHECK(start>=0), duration REAL NOT NULL CHECK(duration>=0), text TEXT NOT NULL,
-                PRIMARY KEY(video_id,language,source,source_mode,position),
-                FOREIGN KEY(video_id,language,source,source_mode) REFERENCES transcripts_v2(video_id,language,source,source_mode));
-            INSERT INTO transcripts_v2
-                SELECT video_id,language,CASE WHEN source='youtube' THEN 'youtube' ELSE 'generate' END,
-                       CASE WHEN source='youtube' THEN 'unknown' ELSE source END,config,updated_at FROM transcripts;
-            INSERT INTO transcript_parts_v2
-                SELECT video_id,language,CASE WHEN source='youtube' THEN 'youtube' ELSE 'generate' END,
-                       CASE WHEN source='youtube' THEN 'unknown' ELSE source END,position,start,duration,text FROM transcript_parts;
-            DROP TABLE transcript_parts;
-            DROP TABLE transcripts;
-            ALTER TABLE transcripts_v2 RENAME TO transcripts;
-            ALTER TABLE transcript_parts_v2 RENAME TO transcript_parts;
-            CREATE INDEX transcripts_source ON transcripts(source,language,video_id);
-            PRAGMA user_version=2;
-        """)
-
-        if self.db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-            raise sqlite3.IntegrityError(
-                "Collector migration found orphaned data; no changes committed."
-            )
-        self.db.commit()
-        logger.info(
-            "Collector database migration committed; schema=2",
-            extra={"phase": "schema_migration"},
-        )
-
     def save_channel(self, channel: Channel) -> None:
         identifier(channel.id)
         with self.db:
@@ -156,11 +128,24 @@ class TranscriptStore:
         for video in videos:
             identifier(video.id)
             identifier(video.channel_id)
+        # Complete metadata updates the row, except that an empty description or a
+        # fallback title (the video ID) never replaces stored text. Flat-listing
+        # metadata (complete=False) only fills a missing description or fallback
+        # title, so a truncated snippet cannot overwrite full metadata.
+        rows = [(v.id, v.channel_id, v.title, v.description) for v in videos]
         self.db.executemany(
             """INSERT INTO videos VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-            channel_id=excluded.channel_id,title=excluded.title,
+            channel_id=excluded.channel_id,
+            title=CASE WHEN excluded.title=excluded.id THEN videos.title ELSE excluded.title END,
             description=CASE WHEN excluded.description='' THEN videos.description ELSE excluded.description END""",
-            [(v.id, v.channel_id, v.title, v.description) for v in videos],
+            [row for v, row in zip(videos, rows, strict=True) if v.complete],
+        )
+        self.db.executemany(
+            """INSERT INTO videos VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            channel_id=excluded.channel_id,
+            title=CASE WHEN videos.title=videos.id THEN excluded.title ELSE videos.title END,
+            description=CASE WHEN videos.description='' THEN excluded.description ELSE videos.description END""",
+            [row for v, row in zip(videos, rows, strict=True) if not v.complete],
         )
 
     def save_inventory(self, videos: list[Video]) -> None:
@@ -185,9 +170,7 @@ class TranscriptStore:
             if not language:
                 raise ValueError("YouTube cache lookup requires a language.")
             language = language.casefold()
-            condition = (
-                "(lower(language)=? OR substr(lower(language),1,length(?)+1)=?||'-')"
-            )
+            condition = LANGUAGE_FAMILY_SQL
             params = (video_id, source, language, language, language)
         else:
             condition = "config=? AND source_mode=?"
@@ -203,13 +186,50 @@ class TranscriptStore:
             is not None
         )
 
-    def has_transcript(self, video_id: str) -> bool:
+    def has_transcript(
+        self,
+        video_id: str,
+        *,
+        source: str | None = None,
+        language: str | None = None,
+        source_mode: str | None = None,
+    ) -> bool:
+        """Tell whether a transcript exists; optional filters narrow the key.
+
+        ``language`` is a requested language and matches its family (same rule
+        as the cache lookup); ``source`` and ``source_mode`` match exactly.
+        """
+        where, params = ["video_id=?"], [video_id]
+        if source is not None:
+            where.append("source=?")
+            params.append(source)
+        if source_mode is not None:
+            where.append("source_mode=?")
+            params.append(source_mode)
+        if language:
+            language = language.casefold()
+            where.append(LANGUAGE_FAMILY_SQL)
+            params += [language, language, language]
         return (
             self.db.execute(
-                "SELECT 1 FROM transcripts WHERE video_id=? LIMIT 1", (video_id,)
+                "SELECT 1 FROM transcripts WHERE " + " AND ".join(where) + " LIMIT 1",
+                params,
             ).fetchone()
             is not None
         )
+
+    def _drop_replaced_tracks(
+        self, video_id: str, requested: str, language: str, source_mode: str
+    ) -> None:
+        """Delete other direct rows of the requested family; caller owns the transaction."""
+        where = (
+            "video_id=? AND source='youtube' AND "
+            + LANGUAGE_FAMILY_SQL
+            + " AND NOT (language=? AND source_mode=?)"
+        )
+        params = (video_id, requested, requested, requested, language, source_mode)
+        self.db.execute("DELETE FROM transcript_parts WHERE " + where, params)
+        self.db.execute("DELETE FROM transcripts WHERE " + where, params)
 
     def save_video(
         self,
@@ -220,9 +240,19 @@ class TranscriptStore:
         *,
         language: str,
         source_mode: str,
+        requested_language: str | None = None,
     ) -> None:
+        """Save one transcript atomically.
+
+        For a direct (youtube) save with ``requested_language``, other youtube
+        rows of the same video in the requested-language family but with a
+        different (language, source_mode) are replaced in the same transaction,
+        so a refresh that picks another track does not leave stale text behind.
+        """
         identifier(source_mode)
         identifier(language)
+        if requested_language is not None:
+            identifier(requested_language)
         if (
             source not in {"youtube", "generate"}
             or (
@@ -256,6 +286,14 @@ class TranscriptStore:
             with self.db:
                 self._save_inventory([video])
                 key = (video.id, language, source, source_mode)
+                if (
+                    source == "youtube"
+                    and requested_language
+                    and language_in_family(language, requested_language)
+                ):
+                    self._drop_replaced_tracks(
+                        video.id, requested_language.casefold(), language, source_mode
+                    )
                 self.db.execute(
                     "DELETE FROM transcript_parts WHERE video_id=? AND language=? AND source=? AND source_mode=?",
                     key,

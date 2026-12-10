@@ -11,17 +11,17 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import numpy as np
-from video_search.cache import EmbeddingStore
-from video_search.documents import TranscriptSegment, VideoTranscript
-from video_search.search import SearchEngine, SearchMoment, SearchResult
-from yt_cli.interactive import InteractiveUI, show_result
-from yt_cli.search import main as search_main
 
 from tests import test_interactive
 from tests.fakes import fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
 from tests.test_interactive import result
 from tests.test_search import window
+from video_search.cache import EmbeddingStore
+from video_search.documents import TranscriptSegment, VideoTranscript
+from video_search.search import SearchEngine, SearchMoment, SearchResult
+from yt_cli.interactive import InteractiveUI, show_result
+from yt_cli.search import main as search_main
 
 
 class MultipleMomentTests(unittest.TestCase):
@@ -249,6 +249,7 @@ class MultipleMomentCLITests(unittest.TestCase):
             "start": item["start"],
             "end": item["end"],
             "text": item["text"],
+            "focus": item["start"],
             "score": item["score"],
             "similarity": item["similarity"],
             "url": item["url"],
@@ -257,6 +258,7 @@ class MultipleMomentCLITests(unittest.TestCase):
             **first,
             "start": 900.0,
             "end": 960.0,
+            "focus": 900.0,
             "text": "SECOND MOMENT FULL",
             "url": "https://www.youtube.com/watch?v=video&t=900s",
         }

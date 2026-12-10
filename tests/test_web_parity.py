@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from yt_web.config import WebConfig
-from yt_web.http import create_http_app
 
 from tests.test_web import FakeCollector, FakeSearch
+from yt_web.config import WebConfig
+from yt_web.http import create_http_app
 
 ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger("yt_web.parity_fixture")
@@ -124,8 +124,14 @@ class WebParityTests(unittest.TestCase):
             "source_mode": "whisper",
             "device": "cpu",
             "batch_size": 3,
-            "mode": "semantic",
+            "mode": "hybrid",
+            "rerank": True,
+            "reranker": "bge-m3",
+            "rerank_top": 30,
             "min_similarity": 0.2,
+            "min_rerank_score": 0.4,
+            "window_seconds": 90.0,
+            "stride_seconds": 45.0,
             "offline": True,
             "db": str(self.root / "alternate.sqlite3"),
             "search_db": str(self.root / "alternate-search.sqlite3"),
@@ -138,6 +144,7 @@ class WebParityTests(unittest.TestCase):
                 self.assertEqual(self.collectors[-1].calls[-1][field], value)
             response = client.post("/api/search", json=search, headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["reranker"], "bge-m3")
             query, options = self.search.calls[-1]
             self.assertEqual(query, search["query"])
             for field, value in search.items():

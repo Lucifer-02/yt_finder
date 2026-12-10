@@ -10,7 +10,7 @@ from video_search.config import SearchConfig
 from video_search.corpus import Corpus
 from video_search.events import ProgressHandler
 from video_search.filtering import VideoFilter
-from video_search.models import DEFAULT_RERANKER, MODELS
+from video_search.models import MODELS
 from video_search.search import SearchEngine, SearchResult
 
 logger = logging.getLogger(__name__)
@@ -62,8 +62,10 @@ class SearchSession:
                 model_name=MODELS.get(config.model, config.model),
                 batch_size=config.batch_size,
                 device=config.device,
-                reranker_name=DEFAULT_RERANKER if config.use_rerank else None,
+                reranker_name=config.resolved_reranker,
                 mode=config.mode,
+                window_seconds=config.window_seconds,
+                stride_seconds=config.stride_seconds,
                 on_progress=on_progress,
             )
         except BaseException as error:
@@ -82,6 +84,8 @@ class SearchSession:
         min_similarity: float | None = None,
         *,
         moments_per_video: int = 3,
+        rerank_top: int | None = None,
+        min_rerank_score: float | None = None,
     ) -> list[SearchResult]:
         if self._closed or self._engine is None:
             raise RuntimeError("Search session is closed.")
@@ -91,8 +95,10 @@ class SearchSession:
             if self.config.where is not None
             else self._filter.select(self.config.filters()),
             top=top,
+            rerank_top=self.config.rerank_top if rerank_top is None else rerank_top,
             min_similarity=min_similarity,
             moments_per_video=moments_per_video,
+            min_rerank_score=min_rerank_score,
         )
 
     def close(self) -> None:

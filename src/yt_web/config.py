@@ -1,6 +1,8 @@
 """Local runtime paths using the shared repository Python environment."""
 
 import os
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +14,33 @@ def database_files(path: Path) -> list[Path]:
         for base in bases
         for suffix in ("", "-wal", "-shm", "-journal")
     ]
+
+
+# Tables of the collector schema; a search cache must never be created in such a file.
+TRANSCRIPT_TABLES = frozenset({"channels", "videos", "transcripts", "transcript_parts"})
+
+
+def reject_transcript_database(path: Path) -> None:
+    """Fail before starting a worker when the cache path already holds transcript tables.
+
+    Core rejects this too; the parent checks first so the 400 needs no worker or model.
+    """
+    if not path.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            names = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+    except sqlite3.Error:
+        return  # not readable as SQLite: opening the cache reports its own error
+    if names & TRANSCRIPT_TABLES:
+        raise ValueError(
+            "Cache tìm kiếm trỏ vào cơ sở dữ liệu transcript; hãy chọn file cache riêng."
+        )
 
 
 def same_file(left: Path, right: Path) -> bool:

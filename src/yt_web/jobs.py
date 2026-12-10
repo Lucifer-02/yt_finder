@@ -266,6 +266,7 @@ class JobManager:
         self._wake, self._stopping = threading.Event(), threading.Event()
         self._state_lock = threading.Lock()
         self._active: tuple[str, Any] | None = None
+        self._user_cancelled: set[str] = set()
         self._thread: threading.Thread | None = None
         self._ownership: IO[bytes] | None = None
 
@@ -326,6 +327,7 @@ class JobManager:
                 self.store.finish(identifier, "cancelled")
             elif job["status"] == "running":
                 if self._active is not None and self._active[0] == identifier:
+                    self._user_cancelled.add(identifier)
                     self._active[1].cancel()
                 else:
                     self.store.finish(identifier, "cancelled")
@@ -361,6 +363,7 @@ class JobManager:
                 finally:
                     with self._state_lock:
                         self._active = None
+                        self._user_cancelled.discard(identifier)
 
     def _execute(self, identifier: str, gateway: Any) -> None:
         started = perf_counter()
@@ -389,31 +392,32 @@ class JobManager:
                 result = gateway.collect(
                     request, on_event=lambda event: self.store.event(identifier, event)
                 )
-            if gateway.cancelled.is_set():
-                self._finish_safely(identifier, "cancelled", result=result)
-            else:
-                counts = result.get("counts", {})
-                status = (
-                    "partial"
-                    if counts.get("errors") or counts.get("blocked")
-                    else "completed"
-                )
-                self._finish_safely(identifier, status, result=result)
-                logger.info(
-                    "Job finished",
-                    extra={
-                        "phase": "job_finished",
-                        "status": status,
-                        "counts": counts,
-                        "elapsed_seconds": perf_counter() - started,
-                    },
-                )
-        except WorkerCancelled:
-            self._finish_safely(identifier, "cancelled")
+            # A normal return is authoritative: cancellation only counts when the
+            # worker actually ended by it (WorkerCancelled / interrupted RPC).
+            counts = result.get("counts", {})
+            status = (
+                "partial"
+                if counts.get("errors") or counts.get("blocked")
+                else "completed"
+            )
+            self._finish_safely(identifier, status, result=result)
             logger.info(
-                "Job cancelled",
+                "Job finished",
                 extra={
-                    "phase": "job_cancelled",
+                    "phase": "job_finished",
+                    "status": status,
+                    "counts": counts,
+                    "elapsed_seconds": perf_counter() - started,
+                },
+            )
+        except WorkerCancelled:
+            status = self._cancel_status(identifier)
+            self._finish_safely(identifier, status)
+            logger.info(
+                "Job %s",
+                status,
+                extra={
+                    "phase": f"job_{status}",
                     "elapsed_seconds": perf_counter() - started,
                 },
             )
@@ -421,7 +425,7 @@ class JobManager:
             cancelled = gateway.cancelled.is_set()
             self._finish_safely(
                 identifier,
-                "cancelled" if cancelled else "failed",
+                self._cancel_status(identifier) if cancelled else "failed",
                 error=None if cancelled else str(exc),
             )
             logger.exception(
@@ -432,6 +436,12 @@ class JobManager:
                     "elapsed_seconds": perf_counter() - started,
                 },
             )
+
+    def _cancel_status(self, identifier: str) -> str:
+        """User cancel is `cancelled`; server shutdown without one is `interrupted`."""
+        with self._state_lock:
+            user = identifier in self._user_cancelled
+        return "interrupted" if self._stopping.is_set() and not user else "cancelled"
 
     @contextmanager
     def _generation_slot(self, gateway: Any):

@@ -16,12 +16,14 @@ và không đặt cache model trên tmpfs nhỏ.
 uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode direct --language vi
 uv run --locked yt collect "https://www.youtube.com/@HANDLE" --mode direct --language vi
 uv run --locked yt collect "https://www.youtube.com/playlist?list=PLAYLIST_ID" --mode direct --language en
-uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode generate --engine whisper --engine-model medium
+uv run --locked yt collect "https://www.youtube.com/watch?v=VIDEO_ID" --mode generate --engine whisper --engine-model large-v3-turbo
 ```
 
 Direct chỉ lấy phụ đề theo **một** ngôn ngữ: thủ công → tự động gốc → dịch tự động
 sang ngôn ngữ yêu cầu; thiếu thì bỏ qua, không tự dùng audio hoặc tiếng khác.
 Generate không nhận `--language`, tự nhận dạng từ audio tạm và dọn sau khi chạy.
+Whisper mặc định `large-v3-turbo` (tải khoảng 1,6 GB lần đầu) kèm lọc ảo giác; transcript
+generate cũ (`medium`, `small`) có `config` khác nên lần collect sau sẽ tạo lại.
 `--refresh` thay đúng bản khi thành công, giữ bản cũ nếu lỗi. Transcript cache được
 bỏ qua trước tải; terminal ghi `[n/tổng]` và `[cached]` khi phù hợp.
 
@@ -48,11 +50,15 @@ uv run --locked yt search --interactive --offline
 
 | Tùy chọn                        | Hành vi                                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------------- |
-| `--mode hybrid`                 | Mặc định: BM25 + vector (MiniLM L12) qua RRF, kèm Cross-Encoder rerank nhẹ               |
+| `--mode hybrid`                 | Mặc định: BM25 + vector (MiniLM L12) qua RRF, kèm rerank bge-reranker-v2-m3 (~6 s/truy vấn trên GPU 4 GB) |
 | `--mode semantic`               | Vector search thuần (MiniLM L12 mặc định, cosine trên tiêu đề+transcript)                |
 | `--mode keyword`                | BM25 trên transcript+tiêu đề, đủ các từ; `"cụm từ"` giữ thứ tự; không tải model          |
 | `--mode exact`                  | Khớp chuỗi con nguyên văn (giữ dấu tiếng Việt & dấu câu như `C++`), không phân biệt hoa/thường |
 | `--rerank` / `--no-rerank`      | Bật/tắt sắp xếp lại bằng Cross-Encoder trong `hybrid` (mặc định bật)                     |
+| `--reranker`                    | Mô hình rerank trong `hybrid`: `bge-m3` (mặc định), `mmarco` hoặc `vi`                         |
+| `--rerank-top`                  | Số ứng viên đưa vào Cross-Encoder rerank (mặc định 40)                                   |
+| `--min-rerank-score`            | Ngưỡng điểm rerank tối thiểu (chỉ dùng cho `hybrid` khi bật rerank)                      |
+| `--window-seconds` / `--stride-seconds` | Độ dài và bước nhảy cửa sổ transcript tính bằng giây (mặc định 60 / 30, `stride <= window`) |
 | `--model`                       | minilm, e5-small, qwen3, jina-v5, embeddinggemma                                         |
 | `--language vi`                 | Mặc định tiếng Việt, gồm biến thể vùng; mỗi video dùng một transcript              |
 | `--transcript-source auto`      | YouTube manual → auto_generated → translated → unknown → Whisper                   |
@@ -70,16 +76,19 @@ generate hợp lệ. `channel` trong biểu thức là tên hiển thị; `chann
 JSON và `/settings` phản ánh WHERE đang dùng.
 
 Các đoạn xếp theo độ liên quan, mỗi đoạn có timestamp và trích dẫn riêng; khi
-chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Link mở đầu cửa sổ khoảng 60 giây,
-có thể sớm hơn đúng câu. JSON nhóm `moments` trong video, trường cũ ở cấp video là
+chồng lấn giữ cửa sổ điểm cao hơn, không gộp. Mỗi đoạn là cửa sổ khoảng 60 giây;
+link và dòng "xem từ" mở tại `focus`, span ~15 giây khớp nhất trong cửa sổ. JSON nhóm `moments` trong video, trường cũ ở cấp video là
 đoạn tốt nhất. Search tìm đoạn liên quan, chưa tổng hợp câu trả lời.
 
-Keyword bỏ dấu tiếng Việt/chữ hoa/dấu câu; không là khớp chuỗi nguyên văn.
+Keyword/BM25 bỏ chữ hoa/dấu câu; câu có dấu khớp đúng dấu (`gan` ≠ `gần`), câu gõ
+không dấu khớp lỏng mọi biến thể; không là khớp chuỗi nguyên văn. Lần search đầu sau
+nâng cấp dựng lại chỉ mục BM25 v6.
 Ngữ nghĩa (và nhánh dense của `hybrid`) ghép tiêu đề video vào cửa sổ và chia đủ nội
 dung theo giới hạn tokenizer; `--batch-size` mặc định 16, `--device cpu|cuda` chọn
-thiết bị. `--min-similarity` dùng cho `hybrid` và `semantic`, cần hiệu chỉnh riêng từng
-model; chưa có ngưỡng mặc định nên câu ngoài kho vẫn có thể nhận kết quả. Điểm không là
-xác suất đúng và không so trực tiếp giữa model/chế độ.
+thiết bị. `--min-similarity` (cho `hybrid`/`semantic`) và `--min-rerank-score` (cho
+`hybrid` có rerank) cần hiệu chỉnh riêng từng model; chưa có ngưỡng mặc định nên câu
+ngoài kho vẫn có thể nhận kết quả. Điểm không là xác suất đúng và không so trực tiếp
+giữa model/chế độ.
 
 Interactive giữ model/ma trận và cập nhật khi collector commit. `/show N` xem đủ
 các đoạn của video N, `/show N M` xem đoạn M, `/results` xem lại, `/top N` và
@@ -139,8 +148,8 @@ Quy trình đánh giá offline nằm ở [`src/yt_workflows`](WORKFLOWS.md); cá
 | Thư mục audio tạm                                 | `TMPDIR`                            |
 | `data/logs/cli.jsonl`, `data/logs/web.jsonl`      | `--log-file`, console `--log-level` |
 
-Search chỉ đọc input v2, không tự migrate. Collector migrate v1 đã biết nguyên tử;
-không đoán/xóa schema khác. Input/cache/state/log/report được bảo vệ alias và
+Search chỉ đọc input v2, không tự migrate. Collector cũng chỉ mở v2: DB v1/schema
+khác bị từ chối nguyên trạng, không migrate/xóa. Input/cache/state/log/report được bảo vệ alias và
 sidecars SQLite. Không tự xóa model, cache hoặc dữ liệu để chữa lỗi. File log
 DEBUG xoay ở 5 MiB + 3 backups; không log query/transcript/credential đầy đủ.
 
@@ -149,11 +158,11 @@ Sau `uv sync --all-extras`, kiểm tra từ cùng môi trường root:
 ```bash
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
-uv run --locked pyrefly check --python-interpreter-path .venv/bin/python --min-severity=warn
-uv run --locked python -m unittest tests.test_applications tests.test_core tests.test_filtering tests.test_moments tests.test_search tests.test_services tests.test_corpus_v2 tests.test_workflows tests.test_interactive tests.test_cli_logging tests.test_search_logging tests.test_collector tests.test_collector_logging tests.test_collector_migration tests.test_collection_resilience tests.test_video_collection tests.test_playlist_collection -q
+uv run --locked ty check
+uv run --locked python -m unittest discover -s tests -t . -q
 ```
 
-Lệnh unittest trên là nhóm core/CLI/workflows. Kiểm tra web và E2E bằng:
+Lệnh `discover` chạy toàn bộ test, gồm cả web và E2E. Chạy riêng nhóm web/E2E bằng:
 
 ```bash
 uv run --locked python -m unittest tests.test_web tests.test_web_parity tests.test_web_logging -q

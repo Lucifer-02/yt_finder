@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.fakes import fake_model
 from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.store import TranscriptStore
 from video_search.cache import EmbeddingStore
@@ -16,8 +17,6 @@ from video_search.corpus import Corpus
 from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_workflows.evaluation import FixedCorpus, known_match, validate_evidence
-
-from tests.fakes import fake_model
 
 
 class CorpusV2Tests(unittest.TestCase):
@@ -130,10 +129,10 @@ class CorpusV2Tests(unittest.TestCase):
             self.assertEqual(
                 engine.search("query", videos)[0]["source_mode"], "translated"
             )
-        # One document encode and two queries; no second document encode.
-        self.assertEqual(model.encode.call_count, 3)
+        # One document encode, two queries and one focus-span encode (cached afterwards).
+        self.assertEqual(model.encode.call_count, 4)
         self.assertEqual(
-            cache.db.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 1
+            cache.db.execute("SELECT count(*) FROM embedding_vectors").fetchone()[0], 2
         )
 
     def test_schema_validation_rejects_old_version_and_missing_columns_without_writes(

@@ -4,10 +4,11 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from collections import deque
 from collections.abc import Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal
@@ -20,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .catalog import Library
-from .config import WebConfig, database_files, same_file
+from .config import WebConfig, database_files, reject_transcript_database, same_file
 from .gateways import SearchProcessGateway
 from .jobs import JobManager
 from .logs import LogStore, WebLogSession, log_context
@@ -28,6 +29,7 @@ from .processes import WorkerError
 
 logger = logging.getLogger(__name__)
 ModelName = Literal["minilm", "e5-small", "qwen3", "jina-v5", "embeddinggemma"]
+RerankerName = Literal["mmarco", "bge-m3", "vi"]
 STRUCTURED_FILTER_FIELDS = {
     "channel",
     "language",
@@ -84,7 +86,12 @@ class SearchInput(BaseModel):
     source_mode: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
     mode: Literal["hybrid", "semantic", "keyword", "exact"] = "hybrid"
     rerank: bool | None = None
+    reranker: RerankerName = "bge-m3"
+    rerank_top: int = Field(default=40, ge=1)
     min_similarity: float | None = Field(default=None, ge=-1, le=1)
+    min_rerank_score: float | None = Field(default=None, allow_inf_nan=False)
+    window_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    stride_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     device: Literal["cpu", "cuda"] | None = None
     batch_size: int = Field(default=16, ge=1)
     offline: bool = False
@@ -101,12 +108,26 @@ class SearchInput(BaseModel):
                 + ", ".join(sorted(conflicts))
                 + "."
             )
+        if self.stride_seconds > self.window_seconds:
+            raise ValueError("Bước nhảy cửa sổ không được lớn hơn độ dài cửa sổ.")
         if self.mode not in {"hybrid", "semantic"} and self.min_similarity is not None:
             raise ValueError(
                 "Ngưỡng cosine chỉ dùng cho tìm kiếm kết hợp hoặc vector (ngữ nghĩa)."
             )
-        if self.mode != "hybrid" and self.rerank is True:
+        if self.mode != "hybrid" and (
+            self.rerank is True
+            or self.reranker != "bge-m3"
+            or self.min_rerank_score is not None
+        ):
             raise ValueError("Sắp xếp lại Cross-Encoder chỉ dùng cho chế độ kết hợp.")
+        if (
+            self.mode == "hybrid"
+            and self.rerank is False
+            and (self.reranker != "bge-m3" or self.min_rerank_score is not None)
+        ):
+            raise ValueError(
+                "Tùy chọn reranker và ngưỡng điểm rerank yêu cầu bật sắp xếp lại Cross-Encoder."
+            )
         return self
 
 
@@ -133,6 +154,8 @@ def create_http_app(
     library = Library(configuration.db)
     search = search_gateway or SearchProcessGateway(configuration)
     jobs: JobManager | None = None
+    # Distinguishes "another search is running" from "generate holds the model".
+    search_slot = threading.Lock()
 
     log_session: WebLogSession | None = None
     logs: LogStore | None = None
@@ -157,9 +180,11 @@ def create_http_app(
         started = False
         loop = asyncio.get_running_loop()
 
+        hub = log_session.hub
+
         def close_streams() -> None:
             with suppress(RuntimeError):
-                loop.call_soon_threadsafe(log_session.hub.close)
+                loop.call_soon_threadsafe(hub.close)
 
         app.state.close_streams = close_streams
         try:
@@ -193,7 +218,7 @@ def create_http_app(
 
     app = FastAPI(
         title="YT Finder",
-        version="0.1.0",
+        version="0.2.1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -297,6 +322,24 @@ def create_http_app(
 
     def log_paths() -> list[Path]:
         return configuration.log_files
+
+    def collection_databases() -> list[Path]:
+        """Transcript databases already chosen by collection jobs (custom `db`)."""
+        if jobs is None:
+            return []
+        # Same job scope as JobStore.list(limit=1000, kind="collect"), but only the db path.
+        with closing(jobs.store.connect()) as db:
+            values = [
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT db FROM ("
+                    "SELECT json_extract(request,'$.db') AS db FROM jobs"
+                    " WHERE coalesce(json_extract(request,'$.kind'),'collect') = 'collect'"
+                    " ORDER BY created_at DESC LIMIT 1000)"
+                    " WHERE typeof(db) = 'text' AND db != ''"
+                )
+            ]
+        return list(dict.fromkeys(resolved(value) for value in values))
 
     def validate_runtime_paths(db: Path, cache: Path) -> None:
         WebConfig(
@@ -452,15 +495,29 @@ def create_http_app(
         )
         validate_runtime_paths(selected_db, selected_cache)
         protect_paths(
-            [configuration.db, configuration.state_db, *log_paths()], [selected_cache]
+            [
+                configuration.db,
+                configuration.state_db,
+                *log_paths(),
+                *collection_databases(),
+            ],
+            [selected_cache],
         )
-        # Keep web requests responsive while a generation job owns the GPU.
-        if not search.model_lock.acquire(blocking=False):
+        if not search_slot.acquire(blocking=False):
             raise HTTPException(
                 409,
-                "Mô hình đang được dùng cho tác vụ khác. Hãy thử lại sau khi tác vụ hoàn tất.",
+                "Đang có lượt tìm kiếm khác chạy. Hãy thử lại sau khi lượt đó hoàn tất.",
+            )
+        # Keep web requests responsive while a generation job owns the GPU.
+        if not search.model_lock.acquire(blocking=False):
+            search_slot.release()
+            raise HTTPException(
+                409,
+                "Đang có tác vụ tạo transcript (generate) giữ GPU/mô hình. Hãy thử lại sau khi tác vụ hoàn tất.",
             )
         try:
+            # Cheap 409 lock checks come first; this opens the cache file read-only.
+            reject_transcript_database(selected_cache)
             excluded = {"query", "db", "search_db"}
             excluded.update(
                 STRUCTURED_FILTER_FIELDS if body.where is not None else {"where"}
@@ -483,6 +540,9 @@ def create_http_app(
                 "query": body.query,
                 "mode": body.mode,
                 "rerank": body.mode == "hybrid" and body.rerank is not False,
+                "reranker": body.reranker
+                if (body.mode == "hybrid" and body.rerank is not False)
+                else None,
                 "moments_per_video": body.moments_per_video,
                 **({"where": body.where} if body.where is not None else {}),
                 "results": results,
@@ -490,6 +550,7 @@ def create_http_app(
             }
         finally:
             search.model_lock.release()
+            search_slot.release()
 
     @app.post("/api/collections", status_code=202)
     def start_collection(body: CollectionInput):

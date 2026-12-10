@@ -1,8 +1,9 @@
 """Immutable selected videos and pure transcript windowing, with no database access."""
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,7 @@ class Window(TypedDict):
     channel_id: str
     channel_title: str
     title: str
+    description: NotRequired[str]
     transcript_source: str
     source_mode: str
     language: str
@@ -40,12 +42,27 @@ class Window(TypedDict):
     text: str
 
 
+def validate_windowing(window: float, stride: float) -> None:
+    """Require finite positive seconds with stride <= window."""
+    if (
+        not math.isfinite(window)
+        or not math.isfinite(stride)
+        or window <= 0
+        or stride <= 0
+        or stride > window
+    ):
+        raise ValueError(
+            "Window and stride seconds must be positive, with stride <= window."
+        )
+
+
 def windows_for_video(
     video: VideoTranscript,
     segments: tuple[TranscriptSegment, ...],
     window: float = 60,
     stride: float = 30,
 ) -> list[Window]:
+    validate_windowing(window, stride)
     result: list[Window] = []
     anchor = -stride
     for i, segment in enumerate(segments):
@@ -64,6 +81,7 @@ def windows_for_video(
                 "channel_id": video.channel_id,
                 "channel_title": video.channel_title,
                 "title": video.title,
+                "description": video.description,
                 "transcript_source": video.transcript_source,
                 "source_mode": video.source_mode,
                 "language": video.language,
@@ -76,9 +94,13 @@ def windows_for_video(
     return result
 
 
-def video_windows(videos: Sequence[VideoTranscript]) -> list[Window]:
+def video_windows(
+    videos: Sequence[VideoTranscript], *, window: float = 60, stride: float = 30
+) -> list[Window]:
     return [
-        window
+        item
         for video in videos
-        for window in windows_for_video(video, video.segments)
+        for item in windows_for_video(
+            video, video.segments, window=window, stride=stride
+        )
     ]

@@ -21,10 +21,13 @@ class EvaluationRequest:
     max_windows: int = 512
     batch_size: int = 4
     top: int = 5
+    moments_per_video: int = 3
     device: str = "cpu"
     rerank: bool = False
     rerank_top: int = 40
+    reranker: str = "bge-m3"  # key of video_search.models.RERANKERS
     min_similarity: float | None = None
+    min_rerank_score: float | None = None
     offline: bool = False
     output: str = str(DATA_DIR / "evaluation/report.json")
     corpus_file: str | None = None

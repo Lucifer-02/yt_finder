@@ -22,7 +22,7 @@
     updated_at: { label: "Ngày cập nhật transcript (UTC)", type: "date" },
   };
   const filterOperators = {
-    family: "thuộc ngôn ngữ (gồm biến thể)", eq: "là", ne: "khác", in: "thuộc một trong", not_in: "không thuộc các giá trị",
+    family: "là (cả biến thể)", eq: "là", ne: "khác", in: "thuộc một trong", not_in: "không thuộc các giá trị",
     contains: "chứa", not_contains: "không chứa", starts: "bắt đầu bằng", ends: "kết thúc bằng",
     on: "vào ngày", before: "trước ngày", after: "sau ngày", between: "trong khoảng", not_between: "ngoài khoảng",
     empty: "chưa có giá trị", not_empty: "đã có giá trị",
@@ -89,9 +89,17 @@
   }
 
   function emptyState(title, description, action) {
-    const node = el("div", "empty-list");
-    node.append(el("h3", "", title), el("div", "", description));
+    const node = el("div", "state");
+    node.append(el("h3", "", title), el("p", "", description));
     if (action) { const anchor = el("a", "button secondary", action.label); anchor.href = action.href; node.append(anchor); }
+    return node;
+  }
+
+  function loadingState(title, description) {
+    const node = el("div", "loading-state");
+    node.setAttribute("role", "status");
+    node.append(el("span", "spinner"), el("strong", "", title));
+    if (description) node.append(el("p", "", description));
     return node;
   }
 
@@ -118,7 +126,7 @@
       const missing = [];
       if (data.components?.collector === false) missing.push("thu thập");
       if (data.components?.search === false) missing.push("tìm kiếm");
-      notice("#global-notice", missing.length ? `Chức năng ${missing.join(" và ")} chưa sẵn sàng. Hãy chuẩn bị môi trường nghiệp vụ theo hướng dẫn khởi chạy.` : "");
+      notice("#global-notice", missing.length ? `Chức năng ${missing.join(" và ")} chưa sẵn sàng. Hãy chuẩn bị môi trường theo hướng dẫn khởi chạy.` : "");
     } catch (error) {
       $("#connection-dot").className = "connection-dot offline";
       $("#connection-label").textContent = "Mất kết nối";
@@ -143,7 +151,7 @@
       Object.assign(filterMetadata, { channels: data.channels || [], languages: data.languages || [], source_modes: data.source_modes || [] });
       if (metadataChanged) renderFilterBuilder();
       updateChannelSelect("#library-channel", data.channels || []);
-      $("#library-updated").textContent = data.stats?.last_updated ? `Transcript cập nhật gần nhất: ${date(data.stats.last_updated)}` : (data.has_database ? "Thư viện chưa có transcript" : "Thêm nội dung để bắt đầu xây thư viện");
+      $("#library-updated").textContent = data.stats?.last_updated ? `Cập nhật gần nhất: ${date(data.stats.last_updated)}` : (data.has_database ? "Thư viện chưa có transcript" : "Thu thập video để bắt đầu xây thư viện");
     } catch (error) {
       $("#library-updated").textContent = "Chưa đọc được thư viện";
       if (state.view === "library") notice("#library-error", error.message);
@@ -162,15 +170,24 @@
     const rerankField = $("#search-rerank");
     rerankField.disabled = !hybrid;
     rerankField.closest(".check-field")?.classList.toggle("hidden", !hybrid);
+    $('[data-mode-group="dense"]').classList.toggle("hidden", !usesDense);
+    $('[data-mode-group="hybrid"]').classList.toggle("hidden", !hybrid);
+    const usesRerank = hybrid && rerankField.checked;
+    for (const id of ["search-reranker", "search-rerank-top", "search-min-rerank-score"]) {
+      const field = $("#" + id);
+      field.disabled = !usesRerank;
+      field.closest(".field")?.classList.toggle("hidden", !usesRerank);
+    }
     const notes = {
-      hybrid: "Kết hợp BM25 và Vector (RRF), mặc định sắp xếp lại kết quả đầu bằng Cross-Encoder nhẹ.",
-      semantic: "Vector search thuần: tìm các đoạn có ý nghĩa gần với câu hỏi theo cosine similarity.",
-      keyword: 'Tìm đủ các từ trong transcript hoặc tiêu đề (BM25), không phân biệt dấu và chữ hoa. Dùng "cụm từ" để khớp đúng thứ tự từ; dấu câu như + không được phân biệt.',
-      exact: "Khớp chính xác chuỗi con nguyên văn (giữ nguyên dấu tiếng Việt và dấu câu như C++, NAD+), không phân biệt chữ hoa/thường.",
+      hybrid: "Kết hợp tìm theo từ khóa (BM25) và ngữ nghĩa (vector), rồi mặc định xếp hạng lại các kết quả đầu bằng Cross-Encoder.",
+      semantic: "Chỉ tìm theo ngữ nghĩa (vector): lấy các đoạn có ý nghĩa gần với nội dung nhập, xếp theo độ tương đồng cosine.",
+      keyword: 'Tìm đủ các từ trong transcript hoặc tiêu đề (BM25), ưu tiên khớp đúng dấu và hỗ trợ không dấu. Dùng "cụm từ" để khớp đúng thứ tự từ; dấu câu như + không được phân biệt.',
+      exact: "Khớp nguyên văn chuỗi con (giữ dấu tiếng Việt và dấu câu như C++, NAD+), không phân biệt chữ hoa/thường.",
     };
     $("#search-mode-note").textContent = notes[mode] || "";
   }
   $("#search-mode").addEventListener("change", updateSearchMode);
+  $("#search-rerank").addEventListener("change", updateSearchMode);
   updateSearchMode();
 
   function operatorsFor(field) {
@@ -200,10 +217,11 @@
     return select;
   }
 
-  function filterButton(text, action, clicked) {
+  function filterButton(text, action, clicked, label) {
     const button = el("button", "button secondary small", text);
     button.type = "button";
     button.dataset.action = action;
+    if (label) button.setAttribute("aria-label", label);
     button.addEventListener("click", clicked);
     return button;
   }
@@ -244,7 +262,7 @@
         }
       }
     }
-    row.append(values, filterButton("Xóa", "remove-rule", () => { parent.children.splice(parent.children.indexOf(rule), 1); renderFilterBuilder(); }));
+    row.append(values, filterButton("Xóa", "remove-rule", () => { parent.children.splice(parent.children.indexOf(rule), 1); renderFilterBuilder(); }, "Xóa điều kiện"));
     return row;
   }
 
@@ -255,12 +273,12 @@
     const label = el("label", "filter-choice"); const negate = el("input", "filter-negate"); negate.type = "checkbox"; negate.checked = group.negate;
     negate.disabled = !group.children.length; if (negate.disabled) { group.negate = false; negate.checked = false; }
     negate.addEventListener("change", () => { group.negate = negate.checked; }); label.append(negate, el("span", "", "Loại trừ nhóm"));
-    header.append(join, label); if (parent) header.append(filterButton("Xóa nhóm", "remove-group", () => { parent.children.splice(parent.children.indexOf(group), 1); renderFilterBuilder(); }));
+    header.append(el("span", "filter-lead", "Video thỏa"), join, label); if (parent) header.append(filterButton("Xóa nhóm", "remove-group", () => { parent.children.splice(parent.children.indexOf(group), 1); renderFilterBuilder(); }));
     const children = el("div", "filter-children");
     for (const child of group.children) children.append(child.children ? renderFilterGroup(child, group) : renderFilterRule(child, group));
     if (!group.children.length) children.append(el("p", "field-note", parent ? "Thêm điều kiện vào nhóm này hoặc xóa nhóm." : "Đang chọn mọi video, ngôn ngữ và nguồn transcript."));
     const actions = el("div", "filter-actions");
-    actions.append(filterButton("+ Thêm điều kiện", "add-rule", () => { group.children.push(newFilterRule()); renderFilterBuilder(); }), filterButton("+ Thêm nhóm", "add-group", () => { group.children.push({ join: "AND", negate: false, children: [newFilterRule()] }); renderFilterBuilder(); }));
+    actions.append(filterButton("Thêm điều kiện", "add-rule", () => { group.children.push(newFilterRule()); renderFilterBuilder(); }), filterButton("Thêm nhóm", "add-group", () => { group.children.push({ join: "AND", negate: false, children: [newFilterRule()] }); renderFilterBuilder(); }));
     box.append(header, children, actions);
     return box;
   }
@@ -321,18 +339,24 @@
     const submit = $("#search-submit");
     if (submit.disabled) return;
     submit.disabled = true;
+    submit.setAttribute("aria-busy", "true");
     $("#search-results").setAttribute("aria-busy", "true");
     submit.querySelector("span").textContent = "Đang tìm…";
     notice("#search-error", "");
     $("#search-welcome").classList.add("hidden");
     $("#results-heading").classList.add("hidden");
-    const loading = el("div", "loading-state");
     const mode = $("#search-mode").value;
     const usesDense = mode === "hybrid" || mode === "semantic";
-    loading.append(el("span", "spinner"), el("strong", "", "Đang tìm trong thư viện…"), el("p", "", usesDense ? "Lần đầu có thể cần tải mô hình và chuẩn bị chỉ mục." : "Đang tìm trực tiếp trên transcript."));
-    $("#search-results").replaceChildren(loading);
+    $("#search-results").replaceChildren(loadingState("Đang tìm trong thư viện…", usesDense ? "Lần đầu có thể cần tải mô hình và chuẩn bị chỉ mục." : "Đang tìm trực tiếp trên transcript."));
+    const usesRerank = mode === "hybrid" && $("#search-rerank").checked;
     const payload = {
-      query, moments_per_video: Number($("#search-moments").value), mode, rerank: mode === "hybrid" ? $("#search-rerank").checked : null, top: Number($("#search-top").value),
+      query, moments_per_video: Number($("#search-moments").value), mode, rerank: mode === "hybrid" ? $("#search-rerank").checked : null,
+      reranker: usesRerank ? $("#search-reranker").value : "bge-m3",
+      rerank_top: usesRerank ? Number($("#search-rerank-top").value) : 40,
+      min_rerank_score: usesRerank ? optionalNumber("#search-min-rerank-score") : null,
+      window_seconds: Number($("#search-window-seconds").value),
+      stride_seconds: Number($("#search-stride-seconds").value),
+      top: Number($("#search-top").value),
       model: $("#search-model").value, device: $("#search-device").value || null,
       batch_size: Number($("#search-batch-size").value), offline: $("#search-offline").checked,
       min_similarity: usesDense ? optionalNumber("#search-min-similarity") : null, ...pathOptions("search", ["db", "search_db"]),
@@ -342,10 +366,11 @@
       const data = await api("/api/search", { method: "POST", body: JSON.stringify(payload) });
       renderResults(data, query);
     } catch (error) {
-      $("#search-results").replaceChildren(emptyState("Chưa thể hoàn thành lượt tìm", "Bạn có thể điều chỉnh bộ lọc hoặc thử lại."));
+      $("#search-results").replaceChildren();
       notice("#search-error", error.message);
     } finally {
       submit.disabled = false;
+      submit.removeAttribute("aria-busy");
       $("#search-results").setAttribute("aria-busy", "false");
       submit.querySelector("span").textContent = "Tìm kiếm";
     }
@@ -361,9 +386,10 @@
     state.lastResults = data;
     $("#results-summary").textContent = `“${query}”${Number.isFinite(data.elapsed_seconds) ? ` · ${data.elapsed_seconds.toLocaleString("vi-VN", { maximumFractionDigits: 2 })} giây` : ""}`;
     if (!results.length) {
-      container.append(emptyState("Chưa tìm thấy nội dung phù hợp", "Thử cách diễn đạt khác, nới bộ lọc hoặc thêm transcript vào thư viện.", { label: "Thu thập thêm nội dung", href: "#collections" }));
+      container.append(emptyState("Chưa tìm thấy nội dung phù hợp", "Thử cách diễn đạt khác, nới điều kiện chọn video hoặc thu thập thêm transcript.", { label: "Đến trang Thu thập", href: "#collections" }));
       return;
     }
+    const expandButtons = [];
     results.forEach((item, index) => {
       const card = el("article", "result-card");
       card.append(el("div", "result-index", String(index + 1).padStart(2, "0")));
@@ -378,18 +404,20 @@
       const moments = Array.isArray(item.moments) && item.moments.length ? item.moments : [item];
       moments.forEach((moment, momentIndex) => {
         const section = el("section", "result-moment");
-        const time = link(`Đoạn ${momentIndex + 1} · ▶ ${clock(moment.start)} – ${clock(moment.end)}`, videoURL(item.video_id, moment.start), "result-time");
-        time.title = "Mở video từ đầu đoạn kết quả";
+        const focus = moment.focus ?? moment.start;
+        const time = link(`Đoạn ${momentIndex + 1} · ▶ ${clock(focus)} (${clock(moment.start)} – ${clock(moment.end)})`, videoURL(item.video_id, focus), "result-time");
+        time.title = "Mở video từ câu khớp nhất trong đoạn kết quả";
         const transcript = el("p", "transcript clamped", moment.text || "");
         const bottom = el("div", "result-bottom");
-        const expand = el("button", "text-button", "Xem thêm");
+        const expand = el("button", "button quiet small hidden", "Xem thêm");
         expand.type = "button";
         expand.setAttribute("aria-expanded", "false");
         expand.addEventListener("click", () => { const clamped = transcript.classList.toggle("clamped"); expand.textContent = clamped ? "Xem thêm" : "Thu gọn"; expand.setAttribute("aria-expanded", String(!clamped)); });
+        expandButtons.push([transcript, expand]);
         bottom.append(expand);
         const metadata = el("details", "result-metadata");
-        metadata.append(el("summary", "", "Chi tiết"));
-        const values = { score: moment.score, similarity: moment.similarity, rerank_score: moment.rerank_score, language: item.language, source_mode: item.source_mode, transcript_config: item.transcript_config };
+        metadata.append(el("summary", "", "Thông số xếp hạng"));
+        const values = { "Điểm": moment.score, "Độ tương đồng": moment.similarity, "Điểm xếp hạng lại": moment.rerank_score, "Khớp tại giây": moment.focus, "Ngôn ngữ": item.language, "Loại phụ đề / engine": item.source_mode, "Cấu hình transcript": item.transcript_config };
         const description = el("dl", "metadata-list");
         for (const [key, value] of Object.entries(values)) if (value !== undefined && value !== null) description.append(el("dt", "", key), el("dd", "", value === "" ? "—" : value));
         metadata.append(description);
@@ -399,6 +427,9 @@
       card.append(main);
       container.append(card);
     });
+    // Read every layout value first, then write, to avoid a forced reflow per card.
+    const overflowing = expandButtons.map(([transcript]) => transcript.scrollHeight > transcript.clientHeight + 1);
+    expandButtons.forEach(([, expand], index) => expand.classList.toggle("hidden", !overflowing[index]));
   }
 
   function updateMode() {
@@ -413,7 +444,7 @@
 
   function collectionPayload() {
     const mode = $("input[name=collection-mode]:checked").value;
-    return normalizeCollection({ target: $("#collection-target").value.trim(), mode, language: $("#collection-language").value.trim(), refresh: $("#collection-refresh").checked, engine: $("#collection-engine").value || "whisper", engine_model: $("#collection-engine-model").value || "medium", device: $("#collection-device").value || null, cookies: $("#collection-cookies").value.trim() || null, ...pathOptions("collection", ["db"]) });
+    return normalizeCollection({ target: $("#collection-target").value.trim(), mode, language: $("#collection-language").value.trim(), refresh: $("#collection-refresh").checked, engine: $("#collection-engine").value || "whisper", engine_model: $("#collection-engine-model").value || "large-v3-turbo", device: $("#collection-device").value || null, cookies: $("#collection-cookies").value.trim() || null, ...pathOptions("collection", ["db"]) });
   }
 
   function retryPayload(job) {
@@ -450,7 +481,7 @@
 
   function countSummary(counts = {}) {
     const node = el("div", "job-counts");
-    for (const [key, label] of [["indexed", "đã lưu"], ["cached", "đã có"], ["unavailable", "không có phụ đề"], ["errors", "lỗi"]]) {
+    for (const [key, label] of [["indexed", "đã lưu"], ["cached", "đã có sẵn"], ["unavailable", "không có phụ đề"], ["errors", "lỗi"]]) {
       if (!counts[key] && key !== "indexed" && key !== "cached") continue;
       const item = el("span");
       item.append(el("strong", "", number(counts[key])), document.createTextNode(` ${label}`));
@@ -468,7 +499,7 @@
     const total = Number(progress.total || counts.listed || 0);
     const position = Number(progress.position || 0);
     const done = ["indexed", "cached", "unavailable", "errors"].reduce((sum, key) => sum + (Number(counts[key]) || 0), 0);
-    const current = progress.title || (job.status === "queued" ? "Sẵn sàng khi đến lượt" : job.status === "running" ? "Đang lấy thông tin nội dung…" : statuses[job.status] || "");
+    const current = progress.title || (job.status === "queued" ? "Sẵn sàng khi đến lượt" : job.status === "running" ? "Đang lấy thông tin video…" : statuses[job.status] || "");
     fragment.append(el("div", "job-current", `${total ? `${number(Math.min(position || done, total))}/${number(total)} · ` : ""}${current}`));
     const bar = el("progress", "job-progress");
     bar.max = 100;
@@ -487,27 +518,30 @@
     $("#active-job-count").classList.toggle("hidden", active === 0);
     $("#jobs-description").textContent = jobs.length ? `${number(jobs.length)} lượt${active ? ` · ${number(active)} đang chờ hoặc xử lý` : ""}` : "Theo dõi tiến độ và kết quả xử lý";
     container.replaceChildren();
-    if (!jobs.length) { container.append(emptyState("Chưa có lượt thu thập", "Thêm một liên kết ở bên cạnh để bắt đầu xây thư viện.")); return; }
+    if (!jobs.length) { container.append(emptyState("Chưa có lượt thu thập", "Nhập liên kết YouTube ở biểu mẫu để bắt đầu xây thư viện.")); return; }
     for (const job of jobs) {
       const card = el("article", `job-card${state.selectedJob === job.id ? " selected" : ""}`);
       const top = el("div", "job-card-top");
       const text = el("div");
       const title = el("div", "job-title", job.target || job.request?.target || "Lượt thu thập");
       title.title = title.textContent;
-      const mode = job.request?.mode === "generate" ? (job.request?.engine_model ? `Whisper (${job.request.engine_model})` : "Whisper") : `Phụ đề ${job.request?.language || ""}`;
+      const mode = job.request?.mode === "generate" ? `Tạo từ audio · Whisper${job.request?.engine_model ? ` ${job.request.engine_model}` : ""}` : `Phụ đề YouTube${job.request?.language ? ` · ${job.request.language}` : ""}`;
       text.append(title, el("div", "job-meta", `${mode} · ${date(job.created_at)}`));
+      if (job.error && (job.status === "failed" || job.status === "interrupted")) text.append(el("div", "job-error", job.error));
       top.append(text, jobStatus(job));
       const actions = el("div", "job-actions");
-      const details = el("button", "text-button", state.selectedJob === job.id ? "Đang xem" : "Chi tiết");
+      const selected = state.selectedJob === job.id;
+      const details = el("button", "button quiet small", selected ? "Đang xem" : "Xem chi tiết");
       details.type = "button";
-      details.addEventListener("click", () => { state.selectedJob = job.id; renderJobs(); renderSelectedJob(); loadJobEvents(job.id); });
+      if (selected) details.setAttribute("aria-pressed", "true");
+      details.addEventListener("click", () => { state.selectedJob = job.id; renderJobs(); renderSelectedJob(); loadJobEvents(job.id); revealJobDetail(); });
       const operations = el("div");
       if (terminalStatuses.has(job.status)) {
-        const retry = el("button", "text-button", "Chạy lại"); retry.type = "button";
+        const retry = el("button", "button quiet small", "Chạy lại"); retry.type = "button";
         retry.addEventListener("click", async () => { retry.disabled = true; try { await enqueue(retryPayload(job)); } catch (error) { toast(error.message, true); } finally { retry.disabled = false; } });
         operations.append(retry);
       } else {
-        const cancel = el("button", "text-button cancel-button", "Hủy lượt"); cancel.type = "button";
+        const cancel = el("button", "button quiet small danger", "Hủy lượt"); cancel.type = "button";
         cancel.addEventListener("click", async () => { cancel.disabled = true; try { const updated = await api(`/api/collections/${encodeURIComponent(job.id)}/cancel`, { method: "POST" }); state.jobs.set(job.id, updated); renderJobs(); renderSelectedJob(); scheduleJobs(500); toast("Đã gửi yêu cầu hủy. Các transcript đã lưu được giữ lại."); } catch (error) { toast(error.message, true); cancel.disabled = false; } });
         operations.append(cancel);
       }
@@ -515,6 +549,13 @@
       card.append(top, jobProgress(job), actions);
       container.append(card);
     }
+  }
+
+  function revealJobDetail() {
+    const panel = $("#job-detail");
+    if (panel.classList.contains("hidden")) return;
+    panel.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    panel.focus({ preventScroll: true });
   }
 
   function renderSelectedJob() {
@@ -599,6 +640,7 @@
       if (jobs.some(job => !terminalStatuses.has(job.status))) scheduleJobs();
     } catch (error) {
       notice("#jobs-error", error.message);
+      if (!state.jobs.size) renderJobs();
       if ([...state.jobs.values()].some(job => !terminalStatuses.has(job.status))) scheduleJobs(5000);
     } finally {
       state.jobsLoading = false;
@@ -609,7 +651,8 @@
   async function loadVideos() {
     const generation = ++state.libraryGeneration;
     notice("#library-error", "");
-    $("#library-videos").replaceChildren(el("div", "empty-list", "Đang đọc danh sách video…"));
+    $("#library-videos").replaceChildren(loadingState("Đang đọc danh sách video…"));
+    $("#library-videos").setAttribute("aria-busy", "true");
     $("#library-prev").disabled = true;
     $("#library-next").disabled = true;
     const params = new URLSearchParams({ page: String(state.page), limit: String(state.limit), q: $("#library-query").value.trim() });
@@ -621,11 +664,11 @@
       const total = Number(data.total) || 0;
       const container = $("#library-videos");
       container.replaceChildren();
-      if (!items.length) container.append(emptyState(total ? "Không có video ở trang này" : "Chưa có video phù hợp", "Thử đổi bộ lọc hoặc thêm nội dung vào thư viện.", { label: "Thu thập nội dung", href: "#collections" }));
+      if (!items.length) container.append(emptyState(total ? "Không có video ở trang này" : "Chưa có video phù hợp", "Thử đổi từ khóa hoặc kênh, hoặc thu thập thêm video.", { label: "Đến trang Thu thập", href: "#collections" }));
       else {
         const table = el("table", "video-table");
         const head = el("thead"); const headRow = el("tr");
-        for (const label of ["VIDEO", "KÊNH", "TRANSCRIPT"]) { const cell = el("th", "", label); cell.scope = "col"; headRow.append(cell); }
+        for (const label of ["Video", "Kênh", "Transcript"]) { const cell = el("th", "", label); cell.scope = "col"; headRow.append(cell); }
         head.append(headRow); table.append(head);
         const body = el("tbody");
         for (const item of items) {
@@ -634,7 +677,7 @@
           const channel = el("td", "", item.channel_title || item.channel_id);
           const transcript = el("td");
           const count = Number(item.transcripts) || 0;
-          transcript.append(el("div", "", count ? `${number(count)} bản` : "Chưa có"));
+          transcript.append(el("div", "", count ? `${number(count)} transcript` : "Chưa có transcript"));
           for (const language of item.languages || []) transcript.append(el("span", "video-language", language));
           row.append(video, channel, transcript); body.append(row);
         }
@@ -642,13 +685,15 @@
       }
       const first = total ? (state.page - 1) * state.limit + 1 : 0;
       const last = Math.min(state.page * state.limit, total);
-      $("#library-page-description").textContent = `${number(first)}–${number(last)} / ${number(total)} video`;
+      $("#library-page-description").textContent = total ? `${number(first)}–${number(last)} / ${number(total)} video` : "";
+      $("#library-videos").setAttribute("aria-busy", "false");
       $("#library-prev").disabled = state.page <= 1;
       $("#library-next").disabled = state.page * state.limit >= total;
     } catch (error) {
       if (generation !== state.libraryGeneration) return;
       notice("#library-error", error.message);
-      $("#library-videos").replaceChildren(emptyState("Chưa đọc được danh sách video", "Làm mới thư viện để thử lại."));
+      $("#library-videos").replaceChildren();
+      $("#library-videos").setAttribute("aria-busy", "false");
       $("#library-page-description").textContent = "";
     }
   }
@@ -665,7 +710,7 @@
     const mode = request.mode === "generate" ? "generate" : "direct";
     const result = { target: request.target, mode, language: mode === "direct" ? request.language || "vi" : null, refresh: Boolean(request.refresh) };
     for (const field of ["device", "cookies", "db"]) if (request[field]) result[field] = request[field];
-    if (mode === "generate") { result.engine = request.engine || "whisper"; result.engine_model = request.engine_model || "medium"; }
+    if (mode === "generate") { result.engine = request.engine || "whisper"; result.engine_model = request.engine_model || "large-v3-turbo"; }
     return result;
   }
 
@@ -699,7 +744,7 @@
     const extra = Object.fromEntries(Object.entries(item).filter(([key, value]) => !excluded.has(key) && value !== null));
     if (Object.keys(extra).length || item.traceback) {
       const details = el("details");
-      details.append(el("summary", "", "Chi tiết"), el("pre", "log-context", JSON.stringify(extra, null, 2)));
+      details.append(el("summary", "", "Dữ liệu kèm theo"), el("pre", "log-context", JSON.stringify(extra, null, 2)));
       if (item.traceback) details.append(el("pre", "log-context", item.traceback));
       row.append(details);
     }
@@ -716,7 +761,7 @@
       logState.cursor = "";
       logState.filter = "";
       logState.seen.clear();
-      notice("#logs-error", "Chọn một lượt thu thập để xem nhật ký riêng.");
+      notice("#logs-error", "Chọn một lượt thu thập ở trang Thu thập để xem nhật ký riêng.");
       return;
     }
     const filter = `${$("#log-level").value}:${selected || ""}`;
@@ -779,6 +824,7 @@
   for (const selector of ["#log-level", "#log-selected-job"]) $(selector).addEventListener("change", () => { logState.filter = ""; logState.cursor = ""; logState.seen.clear(); closeLogStream(); $("#log-entries").replaceChildren(); syncLogStream(); });
   window.addEventListener("beforeunload", closeLogStream);
   updateMode();
+  $("#job-list").replaceChildren(loadingState("Đang đọc danh sách lượt thu thập…"));
   setView();
   health();
   loadLibraryMetadata();
