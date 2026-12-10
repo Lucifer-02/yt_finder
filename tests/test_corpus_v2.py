@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.fakes import fake_model
 from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.store import TranscriptStore
 from video_search.cache import EmbeddingStore
@@ -16,8 +17,6 @@ from video_search.corpus import Corpus
 from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_workflows.evaluation import FixedCorpus, known_match, validate_evidence
-
-from tests.fakes import fake_model
 
 
 class CorpusV2Tests(unittest.TestCase):

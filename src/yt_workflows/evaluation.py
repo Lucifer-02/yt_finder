@@ -21,15 +21,25 @@ import numpy as np
 from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus, Window, validate_filters
 from video_search.models import (
+    DEFAULT_RERANKER_KEY,
     MODELS,
     RERANKERS,
+    resolve_reranker,
 )
-from video_search.search import SearchEngine
+from video_search.search import (
+    SearchEngine,
+    description_embedding_text,
+    result_moments,
+)
 
 from .config import EvaluationRequest, ProgressCallback
 from .paths import aliases, protected_variants
 
 logger = logging.getLogger(__name__)
+
+# v2: ranking runs through the production multi-moment path (default 3 moments/video),
+# known_moment_hit counts every shown moment and reports describe what is not measured.
+REPORT_VERSION = 2
 
 
 def emit(callback: ProgressCallback | None, phase: str, **fields: Any) -> None:
@@ -58,6 +68,54 @@ def known_match(result, judgment, moment=False):
     return overlap >= min(10, (judgment["end"] - judgment["start"]) / 2)
 
 
+def shown_moments(result):
+    """Result views for every moment the user would see, with video-level metadata."""
+    base = {k: v for k, v in result.items() if k != "moments"}
+    return [
+        {**base, "start": m["start"], "end": m["end"]} for m in result_moments(result)
+    ]
+
+
+def description_coverage(passages):
+    """Describe whether the frozen windows can drive the video-level description prior."""
+    videos: dict[str, bool] = {}
+    for p in passages:
+        videos[p["video_id"]] = videos.get(p["video_id"], False) or bool(
+            description_embedding_text(
+                str(p.get("title") or ""), str(p.get("description") or "")
+            )
+        )
+    described = sum(videos.values())
+    if not any("description" in p for p in passages):
+        status = "unavailable_snapshot_has_no_description_field"
+    elif not described:
+        status = "unavailable_all_descriptions_empty"
+    else:
+        status = "active" if described == len(videos) else "partial"
+    return {
+        "status": status,
+        "videos": len(videos),
+        "videos_with_description": described,
+    }
+
+
+def ranking_path(moments_per_video, rerank, coverage):
+    """State which production ranking stages this run exercised and which it cannot."""
+    return {
+        "moments_per_video": moments_per_video,
+        "video_corroboration": moments_per_video > 1,
+        "rerank": rerank,
+        "description_prior": coverage,
+        "focus_refinement": {
+            "status": "not_measured",
+            "reason": "Frozen snapshot windows carry no transcript segments, so the "
+            "focus timestamp is not refined; metrics use window start/end.",
+        },
+        "windows": "Frozen snapshot windows; window/stride seconds are those used "
+        "when the snapshot was created.",
+    }
+
+
 def metrics(rows, predictions, top=5):
     positives = []
     negatives = []
@@ -67,7 +125,13 @@ def metrics(rows, predictions, top=5):
             negatives.append(bool(results))
             continue
         hits = [any(known_match(r, j) for j in gold) for r in results[:top]]
-        moments = [any(known_match(r, j, True) for j in gold) for r in results[:top]]
+        moments = [
+            any(known_match(m, j, True) for m in shown_moments(r) for j in gold)
+            for r in results[:top]
+        ]
+        top_moments = [
+            any(known_match(r, j, True) for j in gold) for r in results[:top]
+        ]
         rank = next((i + 1 for i, hit in enumerate(hits) if hit), None)
         dcg = sum(int(hit) / math.log2(i + 2) for i, hit in enumerate(hits))
         ideal = sum(
@@ -80,9 +144,10 @@ def metrics(rows, predictions, top=5):
                 1 / rank if rank else 0,
                 dcg / ideal,
                 float(any(moments)),
+                float(any(top_moments)),
             ]
         )
-    avg = np.mean(positives, axis=0).tolist() if positives else [None] * 4
+    avg = np.mean(positives, axis=0).tolist() if positives else [None] * 5
     return {
         "positive_queries": len(positives),
         "negative_queries": len(negatives),
@@ -90,6 +155,7 @@ def metrics(rows, predictions, top=5):
         f"mrr@{top}": avg[1],
         f"ndcg@{top}": avg[2],
         f"known_moment_hit@{top}": avg[3],
+        f"known_top_moment_hit@{top}": avg[4],
         "negative_false_return_rate": float(np.mean(negatives)) if negatives else None,
     }
 
@@ -205,12 +271,28 @@ def run_model(args, on_progress=None):
         if line.strip()
     ]
     FixedCorpus(args.db, passages).close()
-    reranker_name = RERANKERS[args.reranker] if args.rerank else None
     with closing(EmbeddingStore(args.search_db)) as cache:
         start = time.perf_counter()
         use_cuda = args.device == "cuda" and torch.cuda.is_available()
         if use_cuda:
             torch.cuda.reset_peak_memory_stats()
+        reranker_name = (
+            resolve_reranker(getattr(args, "reranker", DEFAULT_RERANKER_KEY))
+            if args.rerank
+            else None
+        )
+        min_rerank_score = getattr(args, "min_rerank_score", None)
+        # The parent validated the request before spawning this worker.
+        moments_per_video = getattr(args, "moments_per_video", 3)
+        coverage = description_coverage(passages)
+        if coverage["status"] != "active":
+            logger.warning(
+                "Description prior is not fully measured: status=%s videos=%d described=%d",
+                coverage["status"],
+                coverage["videos"],
+                coverage["videos_with_description"],
+                extra={"phase": "evaluation_description_coverage"},
+            )
         engine = SearchEngine(
             cache,
             model_name=MODELS[args.worker],
@@ -228,6 +310,8 @@ def run_model(args, on_progress=None):
             top=args.top,
             rerank_top=args.rerank_top,
             min_similarity=args.min_similarity,
+            min_rerank_score=min_rerank_score,
+            moments_per_video=moments_per_video,
         )
         latencies, predictions = [], []
         for i, row in enumerate(rows):
@@ -238,6 +322,8 @@ def run_model(args, on_progress=None):
                     top=args.top,
                     rerank_top=args.rerank_top,
                     min_similarity=args.min_similarity,
+                    min_rerank_score=min_rerank_score,
+                    moments_per_video=moments_per_video,
                 )
             )
             latencies.append(time.perf_counter() - t)
@@ -250,6 +336,7 @@ def run_model(args, on_progress=None):
                     total=len(rows),
                 )
         output = {
+            "report_version": REPORT_VERSION,
             "model": args.worker,
             "embedding_model": engine.model.name if engine.model else None,
             "embedding_config": json.loads(engine.model.config)
@@ -266,7 +353,11 @@ def run_model(args, on_progress=None):
             "transcript_source": args.transcript_source,
             "source_mode": args.source_mode,
             "min_similarity": args.min_similarity,
+            "min_rerank_score": min_rerank_score if args.rerank else None,
             "rerank_top": args.rerank_top if args.rerank else None,
+            "ranking_path": ranking_path(
+                moments_per_video, bool(args.rerank), coverage
+            ),
             "windows": len(passages),
             "videos": len({p["video_id"] for p in passages}),
             "corpus_sha256": hashlib.sha256(
@@ -299,6 +390,8 @@ def _validate(request: EvaluationRequest) -> None:
     validate_filters(request.transcript_source, request.language, request.source_mode)
     if request.max_windows < 0:
         raise ValueError("max_windows must be nonnegative")
+    if request.moments_per_video < 1:
+        raise ValueError("moments_per_video must be positive")
     if request.min_similarity is not None and not -1 <= request.min_similarity <= 1:
         raise ValueError("min_similarity must be between -1 and 1")
     if min(request.batch_size, request.top, request.rerank_top) < 1:
@@ -311,6 +404,11 @@ def _validate(request: EvaluationRequest) -> None:
         raise ValueError("Unknown evaluation model.")
     if request.reranker not in RERANKERS:
         raise ValueError("Unknown evaluation reranker.")
+    if request.min_rerank_score is not None:
+        if not math.isfinite(request.min_rerank_score):
+            raise ValueError("min_rerank_score must be a finite number.")
+        if not request.rerank:
+            raise ValueError("min_rerank_score requires rerank=True.")
 
 
 def run_isolated_model(
@@ -497,7 +595,18 @@ def run_evaluation(
             completed=completed + 1,
             total=len(plans),
         )
+    coverage = description_coverage(selected)
+    if coverage["status"] != "active":
+        logger.warning(
+            "Snapshot description prior is not fully measured: status=%s",
+            coverage["status"],
+            extra={"phase": "evaluation_description_coverage"},
+        )
     report = {
+        "report_version": REPORT_VERSION,
+        "ranking_path": ranking_path(
+            request.moments_per_video, request.rerank, coverage
+        ),
         "sampled": None if request.corpus_file else len(selected) < len(windows),
         "full_corpus_windows": None if request.corpus_file else len(windows),
         "judgments": "Agent-authored partial seed labels; not independent human evaluation.",

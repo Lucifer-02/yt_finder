@@ -9,11 +9,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from video_search.config import SearchConfig
-from yt_cli.search_session import SearchSession
-
 from tests.fakes import fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
+from video_search.config import SearchConfig
+from yt_cli.search_session import SearchSession
 
 
 class SearchLoggingTests(unittest.TestCase):

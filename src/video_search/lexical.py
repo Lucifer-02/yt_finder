@@ -5,7 +5,7 @@ import unicodedata
 from collections.abc import Callable
 
 # Bump when tokenization or normalization changes: it names the derived BM25 index.
-LEXICAL_VERSION = 5
+LEXICAL_VERSION = 6
 _WORD = re.compile(r"\w+")
 _TONES = "\u0300\u0301\u0303\u0309\u0323"
 _COMBINING = "\u0300-\u036f"
@@ -22,7 +22,9 @@ def _move_tone(match: re.Match) -> str:
 
 def canonical(text: str) -> str:
     """NFC, casefold and canonical tone placement for oa/oe/uy endings."""
-    decomposed = unicodedata.normalize("NFD", unicodedata.normalize("NFC", text).casefold())
+    decomposed = unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFC", text).casefold()
+    )
     return unicodedata.normalize("NFC", _MISPLACED.sub(_move_tone, decomposed))
 
 

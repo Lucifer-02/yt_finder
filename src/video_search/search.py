@@ -1,6 +1,7 @@
 """Hybrid (RRF + Cross-Encoder), vector/semantic, keyword (BM25), and exact retrieval."""
 
 import logging
+import math
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
@@ -10,14 +11,22 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 import numpy as np
 
-from .cache import EmbeddingStore, lexical_signature
-from .documents import TranscriptSegment, VideoTranscript, Window, video_windows
+from .cache import EmbeddingStore, clean_description, lexical_signature
+from .config import SearchConfig
+from .documents import (
+    TranscriptSegment,
+    VideoTranscript,
+    Window,
+    validate_windowing,
+    video_windows,
+)
 from .events import EmbeddingProgress, ProgressHandler
 from .lexical import query_tokenizer
 from .models import (
     DEFAULT_MODEL,
     DEFAULT_RERANKER,
     RetrievalModel,
+    resolve_reranker,
     split_texts,
     text_hash,
 )
@@ -63,6 +72,61 @@ def embedding_text(passage: Mapping[str, Any]) -> str:
     if not title:
         return text
     return f"{title}\n{text}" if text else title
+
+
+def description_embedding_text(title: str, description: str) -> str:
+    """Build concise video-level context text for semantic description priors."""
+    snippet = clean_description(description)
+    if not snippet:
+        return ""
+    cleaned_title = title.strip()
+    return f"{cleaned_title}\n{snippet}" if cleaned_title else snippet
+
+
+DESCRIPTION_PRIOR_WEIGHT = 0.25
+# Reciprocal Rank Fusion constant: a rank-r hit contributes 1 / (RRF_K + r), r from 1.
+RRF_K = 60
+
+
+def description_prior(desc_scores: np.ndarray) -> tuple[np.ndarray, float]:
+    """Relative per-video RRF reward from description similarity, plus a neutral value.
+
+    Rewards depend only on rank among described videos (never on cosine > 0, which
+    nearly every normalized vector satisfies). Videos without a description get the
+    mean reward, so having no description is neither a bonus nor a penalty.
+    """
+    count = len(desc_scores)
+    reward = np.zeros(count, dtype=np.float64)
+    if not count:
+        return reward, 0.0
+    order = np.argsort(-desc_scores, kind="stable")
+    reward[order] = DESCRIPTION_PRIOR_WEIGHT / (RRF_K + 1 + np.arange(count))
+    return reward, float(reward.mean())
+
+
+def _sigmoid(value: float) -> float:
+    if value >= 0:
+        return 1.0 / (1.0 + math.exp(-value))
+    z = math.exp(value)
+    return z / (1.0 + z)
+
+
+def _video_rank_score(moments: Sequence[SearchMoment]) -> float:
+    """Combine the best moment with mild corroboration from extra non-overlapping moments."""
+    best = moments[0]
+    if "rerank_score" in best:
+        total = float(best["rerank_score"])
+        for rank, extra in enumerate(moments[1:], start=1):
+            extra_rerank = extra.get("rerank_score")
+            if extra_rerank is not None and extra_rerank > 0:
+                total += (0.08 / rank) * _sigmoid(float(extra_rerank))
+        return total
+    total = float(best["score"])
+    for rank, extra in enumerate(moments[1:], start=1):
+        extra_score = float(extra["score"])
+        if extra_score > 0:
+            total += (0.15 / rank) * extra_score
+    return total
 
 
 FOCUS_SPAN_SECONDS = 15.0
@@ -115,7 +179,11 @@ def _span_picker(
         assert query_vector is not None
         # Vectors are L2-normalized by RetrievalModel.encode, so dot = cosine.
         value = float(vectors[text] @ query_vector)
-        return value + 0.5 * matched / len(wanted) if mode == "hybrid" and wanted else value
+        return (
+            value + 0.5 * matched / len(wanted)
+            if mode == "hybrid" and wanted
+            else value
+        )
 
     floor = 0.0 if mode == "keyword" else -np.inf
 
@@ -164,12 +232,16 @@ class SearchEngine:
         reranker_name: str | None = None,
         *,
         mode: str = "hybrid",
+        window_seconds: float = 60.0,
+        stride_seconds: float = 30.0,
         on_progress: ProgressHandler | None = None,
     ):
         if batch_size < 1:
             raise ValueError("Batch size must be greater than zero.")
         if mode not in ALL_MODES:
             raise ValueError("Unknown search mode.")
+        validate_windowing(window_seconds, stride_seconds)
+        reranker_name = resolve_reranker(reranker_name)
         if mode != "hybrid" and reranker_name:
             raise ValueError("Reranking is only available for hybrid search.")
         self.mode = mode
@@ -177,6 +249,8 @@ class SearchEngine:
         self.batch_size = batch_size
         self.device, self.reranker_name = device, reranker_name
         self.model_name = model_name
+        self.window_seconds = float(window_seconds)
+        self.stride_seconds = float(stride_seconds)
         self.on_progress = on_progress
         self.model = None
         self.reranker = None
@@ -188,19 +262,35 @@ class SearchEngine:
         self.passages: list[Window] = []
         self.matrix = np.empty((0, 0), dtype=np.float32)
         self.owners = np.empty(0, dtype=np.intp)
+        self._clear_description_index()
+
+    def _clear_description_index(self) -> None:
+        self._video_desc_matrix = np.empty((0, 0), dtype=np.float32)
+        self._video_desc_owners = np.empty(0, dtype=np.intp)
+        self._video_desc_index: dict[str, int] = {}
+        # Per passage: row into the per-video description scores, or -1 when undescribed.
+        self._passage_desc_index = np.empty(0, dtype=np.intp)
 
     def prepare(self, videos: Sequence[VideoTranscript]) -> None:
         """Build windows only from the supplied immutable video records."""
         snapshot = tuple(videos)
         if snapshot != self._videos:
+            windows = video_windows(
+                snapshot, window=self.window_seconds, stride=self.stride_seconds
+            )
+            self._prepare_windows(windows, from_videos=True)
             self._videos = snapshot
-            self.prepare_windows(video_windows(snapshot))
         else:
-            self.prepare_windows(self.passages)
+            self._prepare_windows(self.passages, from_videos=True)
         self._segments = {v.video_id: v.segments for v in snapshot}
 
     def prepare_windows(self, passages: Sequence[Window]) -> None:
         """Use already frozen windows for evaluation without rebuilding their boundaries."""
+        self._prepare_windows(passages, from_videos=False)
+
+    def _prepare_windows(
+        self, passages: Sequence[Window], *, from_videos: bool
+    ) -> None:
         started = perf_counter()
         self._segments = {}
         # Repeated input records must not duplicate FTS rows or affect ranking scores.
@@ -208,6 +298,8 @@ class SearchEngine:
         version = lexical_signature(passages)
         is_dense = self.mode in DENSE_MODES
         signature = (version, is_dense, self.model_name if is_dense else None)
+        if not from_videos:
+            self._videos = None
         if signature == self._signature:
             logger.debug(
                 "Prepared windows reused: windows=%d",
@@ -215,7 +307,6 @@ class SearchEngine:
                 extra={"phase": "prepare_reuse"},
             )
             return
-        self._videos = None
         if not passages:
             logger.info(
                 "Corpus has no matching windows", extra={"phase": "prepare_empty"}
@@ -223,21 +314,37 @@ class SearchEngine:
             self.passages = []
             self.matrix = np.empty((0, 0), dtype=np.float32)
             self.owners = np.empty(0, dtype=np.intp)
+            self._clear_description_index()
             self._signature = signature
             return
         if self.mode in LEXICAL_MODES:
             self.passages = passages
             self._lexical_signature = version if self.mode == "keyword" else None
+            self._clear_description_index()
             self._signature = signature
             return
         if self.model is None or getattr(self.model, "name", None) != self.model_name:
             self.model = RetrievalModel(self.model_name, self.device)
         model = self.model
         embed_inputs = [embedding_text(p) for p in passages]
-        keys = [text_hash(text) for text in embed_inputs]
-        splits = self.cache.splits(list(dict.fromkeys(keys)), model.split_config)
+        # One description text per video, embedded alongside the windows.
+        titles = {p["video_id"]: p for p in passages}
+        descriptions = {
+            video_id: text
+            for video_id, p in titles.items()
+            if (
+                text := description_embedding_text(
+                    p.get("title") or "", p.get("description") or ""
+                )
+            )
+        }
+        all_inputs = embed_inputs + list(descriptions.values())
+        all_keys = [text_hash(text) for text in all_inputs]
+        keys = all_keys[: len(embed_inputs)]
+        desc_keys = all_keys[len(embed_inputs) :]
+        splits = self.cache.splits(list(dict.fromkeys(all_keys)), model.split_config)
         missing = {
-            key: text for key, text in zip(keys, embed_inputs) if key not in splits
+            key: text for key, text in zip(all_keys, all_inputs) if key not in splits
         }
         logger.info(
             "Token split cache: hits=%d misses=%d",
@@ -267,6 +374,14 @@ class SearchEngine:
                 chunk_texts[chunk_key] = text
                 chunk_keys.append(chunk_key)
                 owners.append(i)
+        desc_chunk_keys = []
+        desc_owners = []
+        for i, key in enumerate(desc_keys):
+            for text in splits[key]:
+                chunk_key = text_hash(text)
+                chunk_texts[chunk_key] = text
+                desc_chunk_keys.append(chunk_key)
+                desc_owners.append(i)
         embedding_started = perf_counter()
 
         def report(completed: int, total: int) -> None:
@@ -295,6 +410,20 @@ class SearchEngine:
         )
         self.matrix = np.stack([vectors[key] for key in chunk_keys])
         self.owners = np.asarray(owners, dtype=np.intp)
+        self._clear_description_index()
+        if desc_chunk_keys:
+            self._video_desc_matrix = np.stack(
+                [vectors[key] for key in desc_chunk_keys]
+            )
+            self._video_desc_owners = np.asarray(desc_owners, dtype=np.intp)
+            self._video_desc_index = {
+                video_id: i for i, video_id in enumerate(descriptions)
+            }
+            self._passage_desc_index = np.fromiter(
+                (self._video_desc_index.get(p["video_id"], -1) for p in passages),
+                dtype=np.intp,
+                count=len(passages),
+            )
         self.passages = passages
         self._lexical_signature = version
         self._signature = signature
@@ -316,12 +445,14 @@ class SearchEngine:
         min_similarity: float | None = None,
         *,
         moments_per_video: int = 3,
+        min_rerank_score: float | None = None,
     ) -> list[SearchResult]:
         return self._run_query(
             query,
             top,
             rerank_top,
             min_similarity,
+            min_rerank_score,
             lambda: self.prepare(videos),
             moments_per_video,
         )
@@ -335,6 +466,7 @@ class SearchEngine:
         min_similarity: float | None = None,
         *,
         moments_per_video: int = 1,
+        min_rerank_score: float | None = None,
     ) -> list[SearchResult]:
         """Evaluate the supplied snapshot; default metrics still use one moment/video."""
         return self._run_query(
@@ -342,6 +474,7 @@ class SearchEngine:
             top,
             rerank_top,
             min_similarity,
+            min_rerank_score,
             lambda: self.prepare_windows(passages),
             moments_per_video,
         )
@@ -352,6 +485,7 @@ class SearchEngine:
         top: int,
         rerank_top: int,
         min_similarity: float | None,
+        min_rerank_score: float | None,
         prepare: Callable[[], None],
         moments_per_video: int,
     ) -> list[SearchResult]:
@@ -367,7 +501,13 @@ class SearchEngine:
         )
         try:
             results = self._search(
-                query, top, rerank_top, min_similarity, prepare, moments_per_video
+                query,
+                top,
+                rerank_top,
+                min_similarity,
+                min_rerank_score,
+                prepare,
+                moments_per_video,
             )
         except BaseException as error:
             # Exception messages from model providers can include user text.
@@ -392,6 +532,7 @@ class SearchEngine:
         top: int,
         rerank_top: int,
         min_similarity: float | None,
+        min_rerank_score: float | None,
         prepare: Callable[[], None],
         moments_per_video: int,
     ) -> list[SearchResult]:
@@ -405,6 +546,13 @@ class SearchEngine:
             raise ValueError(
                 "Minimum similarity only applies to hybrid and vector/semantic search."
             )
+        if min_rerank_score is not None:
+            if not math.isfinite(min_rerank_score):
+                raise ValueError("Minimum rerank score must be a finite number.")
+            if self.mode != "hybrid" or not self.reranker_name:
+                raise ValueError(
+                    "Minimum rerank score requires hybrid mode with reranking enabled."
+                )
         prepare()
         if not self.passages:
             return []
@@ -461,10 +609,22 @@ class SearchEngine:
             else:
                 scores = np.zeros(len(similarity), dtype=np.float64)
                 dense_order = np.argsort(-similarity, kind="stable")
-                scores[dense_order] += 1 / (61 + np.arange(len(dense_order)))
+                scores[dense_order] += 1 / (RRF_K + 1 + np.arange(len(dense_order)))
                 lexical_order = np.argsort(-lexical, kind="stable")
                 lexical_order = lexical_order[lexical[lexical_order] > 0]
-                scores[lexical_order] += 1 / (61 + np.arange(len(lexical_order)))
+                scores[lexical_order] += 1 / (RRF_K + 1 + np.arange(len(lexical_order)))
+                if query_vector is not None and self._video_desc_index:
+                    desc_scores = np.full(
+                        len(self._video_desc_index), -np.inf, dtype=np.float32
+                    )
+                    np.maximum.at(
+                        desc_scores,
+                        self._video_desc_owners,
+                        self._video_desc_matrix @ query_vector,
+                    )
+                    reward, neutral = description_prior(desc_scores)
+                    rows = self._passage_desc_index
+                    scores += np.where(rows >= 0, reward[np.maximum(rows, 0)], neutral)
                 order = [
                     int(i)
                     for i in np.argsort(-scores, kind="stable")
@@ -478,13 +638,22 @@ class SearchEngine:
         order, rerank_scores = self._rerank(
             query, order, scores, top, rerank_top, moments_per_video
         )
+        if min_rerank_score is not None:
+            order = [
+                i
+                for i in order
+                if i in rerank_scores and rerank_scores[i] >= min_rerank_score
+            ]
+        # In hybrid multi-moment mode, gather extra videos for video-level corroboration.
+        corroborate_videos = self.mode == "hybrid" and moments_per_video > 1
+        video_limit = max(top * 3, 15) if corroborate_videos else top
         # Visit all ranked candidates: --top limits videos, not the total number of moments.
         grouped: dict[str, tuple[Window, list[SearchMoment]]] = {}
         for i in order:
             p = self.passages[i]
             video_id = p["video_id"]
             entry = grouped.get(video_id)
-            if entry is None and len(grouped) >= top:
+            if entry is None and len(grouped) >= video_limit:
                 continue
             selected = entry[1] if entry is not None else []
             if len(selected) >= moments_per_video:
@@ -513,10 +682,22 @@ class SearchEngine:
                 grouped[video_id] = (p, [moment])
             else:
                 selected.append(moment)
-            if len(grouped) == top and all(
+            if len(grouped) == video_limit and all(
                 len(moments) >= moments_per_video for _, moments in grouped.values()
             ):
                 break
+        if corroborate_videos:
+            # Rerank logits and RRF scores are on different scales: reranked videos
+            # always precede non-reranked ones. The stable sort keeps ties in order.
+            grouped = dict(
+                sorted(
+                    grouped.items(),
+                    key=lambda item: (
+                        "rerank_score" not in item[1][1][0],
+                        -_video_rank_score(item[1][1]),
+                    ),
+                )[:top]
+            )
         self._apply_focus(query, grouped, query_vector)
         results: list[SearchResult] = []
         for video_id, (window, moments) in grouped.items():
@@ -547,7 +728,9 @@ class SearchEngine:
         if not self._segments:
             return
         started = perf_counter()
-        tokenize = query_tokenizer(query) if self.mode in {"keyword", "hybrid"} else None
+        tokenize = (
+            query_tokenizer(query) if self.mode in {"keyword", "hybrid"} else None
+        )
         entries = [
             (moment, spans)
             for video_id, (_, moments) in grouped.items()
@@ -722,9 +905,9 @@ class SearchEngine:
         np.maximum.at(pooled, owners, predicted)
         rerank_scores = dict(zip(candidates, pooled.tolist()))
         cand_set = set(candidates)
-        order = sorted(
-            candidates, key=lambda i: (-rerank_scores[i], -scores[i], i)
-        ) + [i for i in order if i not in cand_set]
+        order = sorted(candidates, key=lambda i: (-rerank_scores[i], -scores[i], i)) + [
+            i for i in order if i not in cand_set
+        ]
         logger.info(
             "Reranking complete: candidates=%d pairs=%d elapsed_seconds=%.3f",
             len(candidates),
@@ -746,23 +929,35 @@ def search(
     device: str | None = None,
     mode: str = "hybrid",
     rerank: bool | None = None,
+    reranker_name: str | None = None,
+    rerank_top: int = 40,
     min_similarity: float | None = None,
+    min_rerank_score: float | None = None,
     moments_per_video: int = 3,
+    window_seconds: float = 60.0,
+    stride_seconds: float = 30.0,
 ) -> list[SearchResult]:
     """One-shot ranking of selected videos; no transcript database is accessed."""
-    use_rerank = mode == "hybrid" if rerank is None else rerank
+    config = SearchConfig(
+        mode=mode, rerank=rerank, reranker=reranker_name or DEFAULT_RERANKER
+    )
+    config.validate_reranking()
     engine = SearchEngine(
         cache,
         model_name=model_name,
         batch_size=batch_size,
         device=device,
-        reranker_name=DEFAULT_RERANKER if use_rerank else None,
+        reranker_name=config.resolved_reranker,
         mode=mode,
+        window_seconds=window_seconds,
+        stride_seconds=stride_seconds,
     )
     return engine.search(
         query,
         videos,
         top=top,
+        rerank_top=rerank_top,
         min_similarity=min_similarity,
+        min_rerank_score=min_rerank_score,
         moments_per_video=moments_per_video,
     )

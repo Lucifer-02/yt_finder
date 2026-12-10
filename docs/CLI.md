@@ -27,10 +27,15 @@ không tự cài dependency/model. `YT_FINDER_ROOT` chỉ repo khi không tìm �
 source editable. Đường dẫn DB tương đối tính từ cwd người gọi.
 
 `collector_runtime` và `search_session` là adapter ứng dụng sở hữu điều phối và
-cleanup, gọi trực tiếp hai core; core không có `service.py`. Interactive giữ
+cleanup, gọi trực tiếp hai core; core không có `service.py`. Ngoài các bộ lọc,
+`yt search` còn hỗ trợ `--reranker bge-m3|mmarco|vi` (mặc định `bge-m3`), `--rerank-top` (mặc định 40),
+`--min-rerank-score` (chỉ khi bật rerank ở `hybrid`; `--reranker` khác mặc định cũng
+bị từ chối khi `--no-rerank` hoặc mode không phải hybrid), `--window-seconds` (mặc định 60)
+và `--stride-seconds` (mặc định 30). `--search-db` trỏ vào file đã có bảng transcript
+(channels/videos/…) bị từ chối trước khi ghi. Interactive giữ
 model/ma trận: `/show N`, `/show N M`, `/results`, `/top N`, `/moments N`,
 `/settings`, `/help`, `/quit`. JSON có `mode`, `video_ids`, `moments_per_video` và
-`moments` theo video; trường top-level cũ là đoạn tốt nhất.
+`moments` theo video (gồm `focus`, giây khớp nhất trong cửa sổ); trường top-level cũ là đoạn tốt nhất.
 
 CLI giữ stdout cho kết quả/JSON, stderr cho tiến độ/log. `--log-file` đổi JSONL
 mặc định `data/logs/cli.jsonl`; `--log-level` đổi console (mặc định INFO), file luôn

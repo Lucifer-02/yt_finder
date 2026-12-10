@@ -1,8 +1,10 @@
 """Search-owned binary vectors, token splits and full-text index."""
 
+import contextlib
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 from time import perf_counter
@@ -16,6 +18,32 @@ logger = logging.getLogger(__name__)
 LEXICAL_WINDOWS = f"lexical_windows_v{LEXICAL_VERSION}"
 LEXICAL_ROWS = f"lexical_rows_v{LEXICAL_VERSION}"
 LEXICAL_STATE = f"lexical-v{LEXICAL_VERSION}"
+# Tables owned by a transcript database; a vector cache must never share a file with them.
+TRANSCRIPT_TABLES = frozenset({"channels", "videos", "transcripts", "transcript_parts"})
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+_HASHTAG_LINE_RE = re.compile(r"^(?:#\S+\s*)+$")
+_DECORATION_LINE_RE = re.compile(r"^[\W_]+$")
+
+
+def clean_description(text: str, max_chars: int = 240) -> str:
+    """Extract a concise, link-free snippet from a video description."""
+    if not text or not text.strip():
+        return ""
+    lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = _URL_RE.sub("", raw_line).strip()
+        if (
+            not line
+            or _HASHTAG_LINE_RE.fullmatch(line)
+            or _DECORATION_LINE_RE.fullmatch(line)
+        ):
+            continue
+        lines.append(line)
+    compact = " ".join(" ".join(lines).split())
+    if len(compact) <= max_chars:
+        return compact
+    trimmed = compact[:max_chars].rsplit(" ", 1)[0].strip()
+    return trimmed or compact[:max_chars]
 
 
 def lexical_signature(passages) -> str:
@@ -25,14 +53,46 @@ def lexical_signature(passages) -> str:
     return signature.hexdigest()
 
 
+def _reject_transcript_database(db_path: Path) -> None:
+    """Refuse a transcript database before any read-write open can touch it."""
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=60)
+        ) as probe:
+            names = {
+                row[0]
+                for row in probe.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+    except sqlite3.Error:
+        return  # Not readable as SQLite; the read-write open reports the real error.
+    if names & TRANSCRIPT_TABLES:
+        raise ValueError(
+            "The vector cache points at a transcript database; "
+            "choose a separate cache file."
+        )
+
+
 class EmbeddingStore:
     def __init__(self, path: str):
         db_path = Path(path).expanduser().resolve()
         if path != ":memory:":
             db_path.parent.mkdir(parents=True, exist_ok=True)
+            if db_path.exists():
+                _reject_transcript_database(db_path)
         self.db = sqlite3.connect(
             ":memory:" if path == ":memory:" else str(db_path), timeout=60
         )
+        # Content-key positions of the last indexed passage list, by fingerprint.
+        self._position_cache: tuple[str, int, dict[str, list[int]]] | None = None
+        try:
+            self._create_tables()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _create_tables(self) -> None:
         self.db.executescript(
             f"""
             CREATE TABLE IF NOT EXISTS embedding_vectors (
@@ -120,6 +180,24 @@ class EmbeddingStore:
                 ],
             )
 
+    def _index_passages(
+        self, fingerprint: str, passages
+    ) -> tuple[dict[str, list[int]], list[tuple[str, dict]]]:
+        """Group identical passages by content key and remember the mapping."""
+        key_to_positions: dict[str, list[int]] = {}
+        unique_passages: list[tuple[str, dict]] = []
+        for pos, passage in enumerate(passages):
+            key = hashlib.sha256(
+                json.dumps(passage, ensure_ascii=False, sort_keys=True).encode()
+            ).hexdigest()
+            if key not in key_to_positions:
+                key_to_positions[key] = [pos]
+                unique_passages.append((key, passage))
+            else:
+                key_to_positions[key].append(pos)
+        self._position_cache = (fingerprint, len(passages), key_to_positions)
+        return key_to_positions, unique_passages
+
     def lexical_scores(
         self,
         query: str,
@@ -134,24 +212,29 @@ class EmbeddingStore:
         expression = fts_expression(query, keyword_query)
         if not expression or not passages:
             return scores
-        fingerprint = fingerprint or lexical_signature(passages)
-        key_to_positions: dict[str, list[int]] = {}
-        unique_passages: list[tuple[str, dict]] = []
-        for pos, passage in enumerate(passages):
-            key = hashlib.sha256(
-                json.dumps(passage, ensure_ascii=False, sort_keys=True).encode()
-            ).hexdigest()
-            if key not in key_to_positions:
-                key_to_positions[key] = [pos]
-                unique_passages.append((key, passage))
-            else:
-                key_to_positions[key].append(pos)
+        cached = self._position_cache
+        unique_passages = None
+        if (
+            fingerprint is not None
+            and cached is not None
+            and cached[:2] == (fingerprint, len(passages))
+        ):
+            key_to_positions = cached[2]
+        else:
+            fingerprint = fingerprint or lexical_signature(passages)
+            key_to_positions, unique_passages = self._index_passages(
+                fingerprint, passages
+            )
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
                 "SELECT value FROM search_state WHERE name=?", (LEXICAL_STATE,)
             ).fetchone()
             if row is None or row[0] != fingerprint:
+                if unique_passages is None:
+                    key_to_positions, unique_passages = self._index_passages(
+                        fingerprint, passages
+                    )
                 added = 0
                 current = {
                     key: (rowid, position)

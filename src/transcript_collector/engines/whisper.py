@@ -193,7 +193,7 @@ class WhisperEngine:
                             Segment(
                                 part.text.strip(),
                                 offset + part.start,
-                                part.end - part.start,
+                                max(0.0, part.end - part.start),
                             )
                         )
                     now = perf_counter()

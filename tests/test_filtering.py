@@ -12,14 +12,13 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.fakes import fake_model
+from tests.sqlite_fixture import SQLiteFixture
 from video_search.cache import EmbeddingStore
 from video_search.corpus import Corpus
 from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_cli.search import main as search_main
-
-from tests.fakes import fake_model
-from tests.sqlite_fixture import SQLiteFixture
 
 
 class FilteringTests(unittest.TestCase):

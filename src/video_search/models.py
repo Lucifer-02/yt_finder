@@ -31,6 +31,13 @@ DEFAULT_RERANKER_KEY = "bge-m3"
 DEFAULT_RERANKER = RERANKERS[DEFAULT_RERANKER_KEY]
 
 
+def resolve_reranker(name: str | None) -> str | None:
+    """Expand a registry alias; blank means no reranker."""
+    if name is None or not name.strip():
+        return None
+    return RERANKERS.get(name.strip(), name.strip())
+
+
 class RetrievalModel:
     def __init__(self, name: str, device: str | None = None):
         from sentence_transformers import SentenceTransformer

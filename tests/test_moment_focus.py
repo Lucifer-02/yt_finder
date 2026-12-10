@@ -111,9 +111,9 @@ class MomentFocusTests(unittest.TestCase):
 
     def test_url_truncates_fractional_focus(self):
         lines = [(0, "mở đầu"), (10.0, "x"), (25.9, "gan nhiễm mỡ")]
-        moment = self.engine("keyword").search("gan nhiễm mỡ", [video(lines=lines)])[
-            0
-        ]["moments"][0]
+        moment = self.engine("keyword").search("gan nhiễm mỡ", [video(lines=lines)])[0][
+            "moments"
+        ][0]
         self.assertEqual(moment["focus"], 25.9)
         self.assertTrue(moment["url"].endswith("&t=25s"))
 

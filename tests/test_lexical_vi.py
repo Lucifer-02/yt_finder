@@ -119,7 +119,9 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(
             db.execute("SELECT count(*) FROM lexical_windows").fetchone()[0], 1
         )
-        self.assertEqual(db.execute("SELECT count(*) FROM lexical_rows").fetchone()[0], 1)
+        self.assertEqual(
+            db.execute("SELECT count(*) FROM lexical_rows").fetchone()[0], 1
+        )
 
 
 if __name__ == "__main__":

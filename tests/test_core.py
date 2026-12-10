@@ -11,6 +11,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+
+from tests.fakes import fake_model, fake_reranker
+from tests.sqlite_fixture import SQLiteFixture
 from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.youtube import (
     YouTube,
@@ -22,9 +25,6 @@ from video_search.documents import Window
 from video_search.filtering import VideoFilter
 from video_search.search import SearchEngine, lexical_scores, search
 from yt_cli.search import main as search_main
-
-from tests.fakes import fake_model, fake_reranker
-from tests.sqlite_fixture import SQLiteFixture
 
 
 class ToolTests(unittest.TestCase):

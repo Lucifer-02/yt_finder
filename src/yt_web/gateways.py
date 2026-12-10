@@ -77,19 +77,31 @@ class CollectorProcessGateway:
 
     def cancel(self) -> None:
         self.cancelled.set()
-        if self._worker is not None:
-            self._worker.interrupt()
-            timer = threading.Timer(self.CANCEL_GRACE_SECONDS, self._worker.force_stop)
+        worker = self._worker  # _call may clear it concurrently
+        if worker is not None:
+            worker.interrupt()
+            timer = threading.Timer(self.CANCEL_GRACE_SECONDS, worker.force_stop)
             timer.daemon = True
             self._cancel_timer = timer
             timer.start()
 
     def force_stop(self) -> None:
-        if self._worker is not None:
-            self._worker.force_stop()
+        worker = self._worker
+        if worker is not None:
+            worker.force_stop()
 
 
 class SearchProcessGateway:
+    QUERY_OPTIONS = frozenset(
+        {
+            "top",
+            "min_similarity",
+            "moments_per_video",
+            "rerank_top",
+            "min_rerank_score",
+        }
+    )
+
     def __init__(self, config: WebConfig):
         self.config = config
         self.model_lock = threading.RLock()
@@ -117,7 +129,7 @@ class SearchProcessGateway:
         settings = {
             key: value
             for key, value in options.items()
-            if key not in {"top", "min_similarity", "moments_per_video"}
+            if key not in self.QUERY_OPTIONS
         }
         configuration = {
             "db": str(self.config.db),
@@ -145,7 +157,7 @@ class SearchProcessGateway:
                         **{
                             key: value
                             for key, value in options.items()
-                            if key in {"top", "min_similarity", "moments_per_video"}
+                            if key in self.QUERY_OPTIONS
                         },
                     },
                 )

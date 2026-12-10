@@ -221,38 +221,70 @@ class CaptionTests(unittest.TestCase):
                     }
                 )
 
-    def test_transcript_candidate_loop_falls_back_on_track_errors(self):
+    def caption_source(self, subtitles=None, automatic=None):
         source = YouTube("en")
-        source._video_info = (
-            "v",
-            {
-                "subtitles": {
-                    "en": [
-                        {"ext": "json3", "url": "https://example.org/bad_captions"},
-                        {"ext": "json3", "url": "https://example.org/good_captions"},
-                    ]
-                }
-            },
-        )
+        info = {}
+        if subtitles:
+            info["subtitles"] = {"en": [{"ext": "json3", "url": u} for u in subtitles]}
+        if automatic:
+            info["automatic_captions"] = {
+                "en": [{"ext": "json3", "url": u} for u in automatic]
+            }
+        source._video_info = ("v", info)
         ydl = MagicMock()
         ydl.__enter__.return_value = ydl
-        bad_json = json.dumps(
-            {
-                "events": [
-                    {
-                        "tStartMs": "bad",
-                        "dDurationMs": 1000,
-                        "segs": [{"utf8": "bad"}],
-                    }
-                ]
-            }
-        ).encode()
-        good_json = json.dumps(caption_data("recovered")).encode()
-        ydl.urlopen.side_effect = [io.BytesIO(bad_json), io.BytesIO(good_json)]
+        return source, ydl
+
+    def test_transient_manual_track_error_fails_without_falling_back(self):
+        auto_json = json.dumps(caption_data("auto")).encode()
+        bad_timing = json.dumps(caption_data("bad", start="bad")).encode()
+        for name, manual_result in [
+            ("os", OSError("connection reset")),
+            ("value", ValueError("bad")),
+            ("type", TypeError("bad")),
+            ("json", io.BytesIO(b"{not json")),
+            ("timing", io.BytesIO(bad_timing)),
+        ]:
+            with self.subTest(name=name):
+                source, ydl = self.caption_source(
+                    ["https://example.org/manual"], ["https://example.org/auto"]
+                )
+                ydl.urlopen.side_effect = [manual_result, io.BytesIO(auto_json)]
+                with (
+                    patch.object(source, "_downloader", return_value=ydl),
+                    self.assertRaises(SourceError) as caught,
+                ):
+                    source.transcript("v")
+                self.assertNotIsInstance(caught.exception, CaptionsUnavailable)
+                self.assertNotIsInstance(caught.exception, SourceBlocked)
+                self.assertEqual(ydl.urlopen.call_count, 1)
+                self.assertEqual(source.transcript_mode, "unknown")
+
+    def test_blocked_manual_track_request_stays_blocked(self):
+        source, ydl = self.caption_source(
+            ["https://example.org/manual"], ["https://example.org/auto"]
+        )
+        ydl.urlopen.side_effect = OSError("HTTP Error 429: Too Many Requests")
+        with (
+            patch.object(source, "_downloader", return_value=ydl),
+            self.assertRaises(SourceBlocked),
+        ):
+            source.transcript("v")
+        self.assertEqual(ydl.urlopen.call_count, 1)
+
+    def test_empty_manual_track_falls_through_to_next_candidate(self):
+        source, ydl = self.caption_source(
+            ["https://example.org/manual"], ["https://example.org/auto"]
+        )
+        ydl.urlopen.side_effect = [
+            io.BytesIO(json.dumps({"events": []}).encode()),
+            io.BytesIO(json.dumps(caption_data("auto")).encode()),
+        ]
         with patch.object(source, "_downloader", return_value=ydl):
             segments = source.transcript("v")
-        self.assertEqual(len(segments), 1)
-        self.assertEqual(segments[0].text, "recovered")
+        self.assertEqual([s.text for s in segments], ["auto"])
+        self.assertEqual(source.transcript_mode, "auto_generated")
+        self.assertEqual(ydl.urlopen.call_count, 2)
 
 
 class CollectionFailureTests(unittest.TestCase):

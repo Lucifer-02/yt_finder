@@ -70,6 +70,38 @@ def _empty_counts() -> dict[str, int]:
     )
 
 
+def _retained(
+    store: TranscriptRepository,
+    video_id: str,
+    mode: str,
+    language: str | None,
+    transcriber: TranscriptionEngine | None,
+) -> int:
+    """1 when a transcript for the failed key (not any other) is still stored.
+
+    A database error here must not escape the caller's failure handler; the
+    retained flag is then unknown and counted as 0.
+    """
+    try:
+        if mode == "direct":
+            found = store.has_transcript(video_id, source="youtube", language=language)
+        else:
+            found = store.has_transcript(
+                video_id,
+                source="generate",
+                source_mode=transcriber.name if transcriber else None,
+            )
+    except sqlite3.Error as exc:
+        logger.warning(
+            "Video %s retained-transcript check failed; reason=%s",
+            video_id,
+            type(exc).__name__,
+            extra={"phase": "video_error", "video_id": video_id},
+        )
+        return 0
+    return int(found)
+
+
 def index_video(
     source: VideoSource,
     store: TranscriptRepository,
@@ -194,6 +226,7 @@ def index_video(
         else:
             if transcriber is None:
                 raise TranscriptionError("Generation requires a transcription engine.")
+            engine_failed = False
             try:
                 with tempfile.TemporaryDirectory(prefix="yt-collect-") as temporary:
                     logger.info(
@@ -209,9 +242,18 @@ def index_video(
                     except (SourceError, OSError):
                         counts["audio_errors"] = 1
                         raise
-                    segments = transcriber.transcript(audio)
+                    try:
+                        segments = transcriber.transcript(audio)
+                    except OSError:
+                        engine_failed = True
+                        raise
                     actual_language = transcriber.transcript_language
                     source_mode = transcriber.name
+            except OSError:
+                # Temporary directory creation/cleanup failed outside download_audio.
+                if not engine_failed:
+                    counts["audio_errors"] = 1
+                raise
             finally:
                 logger.info(
                     "Video %s temporary audio context exited",
@@ -242,6 +284,7 @@ def index_video(
             segments,
             language=actual_language,
             source_mode=source_mode,
+            requested_language=language if mode == "direct" else None,
         )
         counts["indexed"] = 1
     except (
@@ -255,8 +298,7 @@ def index_video(
             counts["unavailable"] = 1
         else:
             counts["errors"] = 1
-        if store.has_transcript(video.id):
-            counts["retained"] = 1
+        counts["retained"] = _retained(store, video.id, mode, language, transcriber)
         if isinstance(exc, SourceBlocked):
             counts["blocked"] = 1
         logger.warning(
@@ -475,7 +517,7 @@ def _index_videos(
             result = _empty_counts()
             result["unavailable" if isinstance(exc, VideoNotReady) else "errors"] = 1
             result["blocked"] = int(isinstance(exc, SourceBlocked))
-            result["retained"] = int(store.has_transcript(video_id))
+            result["retained"] = _retained(store, video_id, mode, language, transcriber)
             emit(
                 on_event,
                 CollectionEvent(

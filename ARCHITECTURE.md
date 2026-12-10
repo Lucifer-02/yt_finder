@@ -64,20 +64,28 @@ Pipeline giữ cache, inventory, transaction và xử lý tuần tự theo từn
   Video playlist giữ kênh sở hữu thật, không lưu bảng playlist.
 - Inventory từng video commit sau khi có metadata và trước tải phụ đề/audio.
   Channel/playlist dùng cùng vòng lặp và gọi `index_video`. Metadata có sẵn được
-  dùng lại; video đang/sắp livestream bị bỏ qua để tránh tải vô hạn.
+  dùng lại; video đang/sắp livestream bị bỏ qua để tránh tải vô hạn. Metadata từ
+  liệt kê phẳng (`Video.complete=False`: mô tả có thể bị cắt, tiêu đề có thể là
+  fallback) chỉ điền title/description còn thiếu, không ghi đè bản đã có; metadata
+  đầy đủ (`complete=True`, mặc định) mới cập nhật, nhưng tiêu đề fallback (ID) hoặc
+  mô tả rỗng không thay nội dung đã lưu.
 - Chỉ dùng yt-dlp cho danh sách/phụ đề/audio; EJS/Deno là dependency liên quan.
   Xử lý tuần tự, Whisper/SQLite trên luồng gọi; không thread pool/`--workers` hoặc
   cờ giới hạn video. yt-dlp tối đa 2 fragment đồng thời, nghỉ 2 giây giữa yêu cầu
   trích xuất, tối đa 2 retry tải/trích xuất, timeout 20 giây; không bỏ fragment lỗi.
 - Lỗi một video tiếp tục mục sau; HTTP 429/xác nhận bot dừng lượt chạy. Ctrl+C giữ
   transcript đã commit. Cookie chỉ áp dụng cho yt-dlp, không bảo đảm gỡ chặn.
+  `retained` chỉ đếm khi còn transcript đúng khóa thất bại (direct: họ ngôn ngữ yêu
+  cầu, source=youtube; generate: source=generate, mode=engine); lỗi SQLite khi kiểm
+  tra này không dừng lượt chạy (tính 0). `audio_errors` gồm cả lỗi OSError tạo/dọn
+  thư mục tạm. Ngôn ngữ engine/track không hợp lệ làm video lỗi có kiểm soát.
 
 ### Mode, ngôn ngữ và engine
 
 `direct` bắt buộc **một** `--language` (vi/en/en-US), không tải audio. Chọn manual
 đúng ngôn ngữ → auto-generated gốc cùng ngôn ngữ → dịch tự động sang ngôn ngữ yêu
 cầu; không có thì unavailable, không trả ngôn ngữ khác hoặc chuyển generate.
-`en` chấp nhận `en-US`; `en-US` không lấy `en/en-GB`. Bật writeautomaticsub khi
+`en` chấp nhận `en-US`; `en-US` không lấy `en/en-GB`. Khóa track yt-dlp dạng `en.<id>`/`en-orig` được so theo phần mã ngôn ngữ và lưu mã chuẩn. Bật writeautomaticsub khi
 trích xuất metadata để có cả bản dịch từ manual. Track dịch nhận ngôn ngữ đích
 `tlang` từ URL, không dùng tên tổng hợp như `vi-en`; source=youtube,
 source_mode=translated, language là ngôn ngữ đích.
@@ -134,9 +142,13 @@ transcript_parts(video_id, language, source, source_mode, position, start, durat
 - Ghi transcript+parts cùng transaction; refresh lỗi rollback giữ bản cũ và các
   ngôn ngữ/engine khác. Cache YouTube dựa vào video/source/ngôn ngữ khớp track,
   bỏ qua config cũ `vi,en`; cache generate dựa nguồn/engine/config phù hợp.
-- Collector chỉ nâng schema đã biết v1→v2 nguyên tử, giữ nội dung: YouTube cũ có
-  mode=unknown, engine cũ chuyển source=generate/mode=tên engine. Không đoán loại
-  subtitle cũ, không migrate/xóa schema không nhận diện.
+- Direct lưu thành công thay thế track cũ: trong cùng transaction, xóa (cả transcripts
+  và parts) các dòng `source=youtube` khác của video thuộc họ ngôn ngữ được yêu cầu
+  (`en` khớp `en`/`en-*`, `en-US` chặt, cùng quy tắc cache) có `(language,source_mode)`
+  khác bản mới, để refresh không để lại bản manual/biến thể cũ cho search ưu tiên.
+  Dòng generate và ngôn ngữ khác không bị đụng; lỗi/rollback giữ nguyên các dòng cũ.
+- Collector chỉ mở schema v2; không migrate. DB v1 hoặc schema không nhận diện bị
+  từ chối nguyên trạng (không ghi/xóa), người dùng chọn `--db` mới và collect lại.
 - Search mở input SQLite `mode=ro`, kiểm tra version và đủ cột; không migrate,
   tạo schema, ghi cache hoặc kết quả vào input. Fixture search tạo schema độc lập
   với triển khai collector. Input/cache/state/log/report phải khác nhau theo các
@@ -243,16 +255,18 @@ cập nhật tính theo UTC và khoảng ngày bao gồm cả ngày đầu/cuố
 
 ### Xếp hạng và nhiều đoạn
 
-Cửa sổ khoảng 60 giây, bước khoảng 30 giây, bám thời gian segment; `end` có thể dài
-hơn nếu segment kéo dài. Nội dung dài chia theo tokenizer (chồng tối đa 24 token):
-MiniLM 128, model khác tối đa 512; lấy cosine cao nhất của các đoạn nhỏ, không cắt
-mất phần cuối. Prefix query/document theo model. Batch mặc định 16.
+Cửa sổ mặc định khoảng 60 giây, bước nhảy khoảng 30 giây (có thể cấu hình bằng
+`window_seconds`/`stride_seconds`, yêu cầu hữu hạn và `0 < stride_seconds <= window_seconds`),
+bám thời gian segment; `end` có thể dài hơn nếu segment kéo dài. Nội dung dài chia
+theo tokenizer (chồng tối đa 24 token): MiniLM 128, model khác tối đa 512; lấy
+cosine cao nhất của các đoạn nhỏ, không cắt mất phần cuối. Prefix query/document
+theo model. Batch mặc định 16.
 
 | Chế độ | Nội dung và điểm |
 | --- | --- |
-| `hybrid` (mặc định) | Kết hợp BM25 FTS5 và cosine trên tiêu đề+transcript (MiniLM L12 mặc định) qua RRF, mặc định sắp xếp lại top ứng viên bằng Cross-Encoder bge-reranker-v2-m3 (`--no-rerank` để tắt) |
+| `hybrid` (mặc định) | Kết hợp BM25 FTS5 `lexical-v6`, cosine trên tiêu đề+transcript (MiniLM L12 mặc định) và semantic description prior cấp video (trọng số nhẹ, thưởng theo hạng giữa các video có mô tả; video không mô tả nhận mức trung bình) qua RRF; mặc định sắp xếp lại top ứng viên (`rerank_top=40`) bằng Cross-Encoder bge-reranker-v2-m3 (`mmarco`/`vi` là lựa chọn khác, `--no-rerank` để tắt), hỗ trợ lọc `min_rerank_score` |
 | `semantic` | Cosine trên tiêu đề+transcript (MiniLM L12 mặc định); model khác: e5-small/qwen3/jina-v5/embeddinggemma |
-| `keyword` | BM25 FTS5 trên transcript+tiêu đề, yêu cầu đủ từ; `"cụm từ"` giữ thứ tự từ; không tải model/vector |
+| `keyword` | BM25 FTS5 `lexical-v6` trên tiêu đề/transcript (câu có dấu khớp đúng dấu, câu không dấu khớp lỏng), yêu cầu đủ từ; `"cụm từ"` giữ thứ tự từ; không tải model/vector |
 | `exact` | Khớp nguyên văn chuỗi con trên transcript+tiêu đề (giữ dấu tiếng Việt và dấu câu, không phân biệt hoa/thường); không tải model |
 
 BM25 (keyword và nhánh lexical của hybrid) bỏ chữ hoa/dấu câu (`NAD+` và `NAD` cùng
@@ -264,13 +278,15 @@ Không là khớp chuỗi nguyên văn (khi cần khớp nguyên văn dùng `exa
 `keyword` và `exact`. `score` là RRF ở hybrid, cosine ở semantic, BM25 ở keyword,
 điểm khớp ở exact (có thêm `rerank_score` khi bật rerank); không so điểm giữa
 chế độ/model và không coi là xác suất đúng. `--min-similarity` dùng cho `hybrid` và
-`semantic`, cần hiệu chỉnh riêng từng model; chưa có ngưỡng mặc định, nên câu ngoài kho
-vẫn có thể nhận ứng viên. Search không tổng hợp câu trả lời.
+`semantic`, `--min-rerank-score` dùng cho `hybrid` khi bật rerank; cả hai đều cần
+hiệu chỉnh riêng từng model và chưa có ngưỡng mặc định, nên câu ngoài kho vẫn có thể
+nhận ứng viên. Search không tổng hợp câu trả lời.
 
 Mặc định tối đa 3 đoạn/video, đổi bằng `--moments-per-video`; `--top` luôn giới hạn
 video. Giữ cửa sổ điểm cao nhất trước, loại cửa sổ chồng lấn start/end thực với
 đoạn đã giữ; khoảng chỉ chạm đầu/cuối được giữ riêng. Không gộp thành đoạn dài.
-Video và `moments` xếp theo độ liên quan. Mỗi moment có start/end/text/focus/url/
+Ở chế độ `hybrid` khi `moments_per_video > 1`, xếp hạng video dùng thêm tín hiệu
+củng cố nhẹ từ các đoạn phụ không chồng lấn. Video và `moments` xếp theo độ liên quan. Mỗi moment có start/end/text/focus/url/
 score/similarity; metadata transcript nằm ở video. Các trường top-level cũ (kể cả
 `focus`) vẫn trỏ đoạn tốt nhất.
 
@@ -286,17 +302,21 @@ Focus là heuristic: link có thể mở trước câu cần tìm tối đa kho�
 ## Cache và đánh giá
 
 `data/search.sqlite3` là dữ liệu dẫn xuất: `embedding_vectors` lưu float32 nhị phân
-khóa theo model/revision/cấu hình mã hóa/SHA-256 text; `token_splits` lưu cách chia.
-`lexical_windows_v5(accented, folded)/lexical_rows_v5/search_state` giữ FTS5 tăng dần
-theo phạm vi corpus (bảng lexical cũ được giữ nguyên, không dùng):
-thêm/thay/xóa/reposition cửa sổ khi cần. Bảng JSON `embeddings` cũ được giữ nhưng
-không tái dùng vector có thể đã cắt input. Đổi chuẩn hóa/mã hóa phải tăng phiên bản
+khóa theo model/revision/cấu hình mã hóa/SHA-256 text (dùng chung cho cửa sổ, span
+focus và description prior); `token_splits` lưu cách chia.
+`lexical_windows_v6(accented, folded)/lexical_rows_v6/search_state` (khóa `lexical-v6`)
+giữ FTS5 tăng dần theo phạm vi corpus: thêm/thay/xóa/reposition cửa sổ khi cần. Mô tả
+video không được lập chỉ mục BM25 theo cửa sổ. Bảng lexical cũ (v3/v4/v5) và bảng JSON
+`embeddings` cũ được giữ nguyên, không dùng. Đổi chuẩn hóa/mã hóa phải tăng phiên bản
 cache liên quan; không tự xóa cache/model để chữa lỗi.
 
 Đánh giá giữ nguyên snapshot metadata v2 cho mọi model qua `prepare_windows`/
-`search_windows`, mặc định một đoạn/video. Rerank chia theo ngân sách token cặp
-query/document; Cross-Encoder trả logit thô (`rerank_score` không là xác suất). Đánh
-giá chọn reranker qua registry `RERANKERS` (mặc định bge-m3). Nhãn chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
+`search_windows` với cùng đường xếp hạng production: mặc định 3 đoạn/video
+(`EvaluationRequest.moments_per_video`), củng cố cấp video, description prior nếu
+snapshot có mô tả; `focus` chưa đo (report v2 ghi `ranking_path`). Rerank chia theo
+ngân sách token cặp query/document; Cross-Encoder trả logit thô (`rerank_score` không
+là xác suất). Đánh giá chọn reranker qua registry `RERANKERS` (mặc định bge-m3). Nhãn
+chưa đầy đủ và chưa được người dùng duyệt; tập con không chứng minh chất
 lượng toàn kho. Xem [evaluation/README.md](evaluation/README.md) cho metric và cách chạy.
 
 ## Web, tiến trình và nhật ký

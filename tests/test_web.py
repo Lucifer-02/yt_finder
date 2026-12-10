@@ -246,6 +246,10 @@ class WebTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["mode"], mode)
                 self.assertEqual(response.json()["rerank"], mode == "hybrid")
+                self.assertEqual(
+                    response.json()["reranker"],
+                    "bge-m3" if mode == "hybrid" else None,
+                )
                 self.assertEqual(self.search.calls[-1][1]["mode"], mode)
             no_rerank = client.post(
                 "/api/search",
@@ -254,21 +258,59 @@ class WebTests(unittest.TestCase):
             )
             self.assertEqual(no_rerank.status_code, 200, no_rerank.text)
             self.assertFalse(no_rerank.json()["rerank"])
+            self.assertIsNone(no_rerank.json()["reranker"])
             self.assertFalse(self.search.calls[-1][1]["rerank"])
+            tuned = client.post(
+                "/api/search",
+                json={
+                    "query": "caption",
+                    "mode": "hybrid",
+                    "reranker": "mmarco",
+                    "rerank_top": 25,
+                    "min_rerank_score": 0.5,
+                    "window_seconds": 90,
+                    "stride_seconds": 45,
+                },
+                headers=headers,
+            )
+            self.assertEqual(tuned.status_code, 200, tuned.text)
+            self.assertTrue(tuned.json()["rerank"])
+            self.assertEqual(tuned.json()["reranker"], "mmarco")
+            actual = self.search.calls[-1][1]
+            self.assertEqual(actual["reranker"], "mmarco")
+            self.assertEqual(actual["rerank_top"], 25)
+            self.assertEqual(actual["min_rerank_score"], 0.5)
+            self.assertEqual(actual["window_seconds"], 90.0)
+            self.assertEqual(actual["stride_seconds"], 45.0)
             for options in (
                 {"mode": "unknown"},
                 {"mode": "fuzzy"},
                 {"mode": "semantic", "rerank": True},
                 {"mode": "keyword", "rerank": True},
                 {"mode": "exact", "rerank": True},
-                {"rerank_top": 40},
+                {"mode": "semantic", "reranker": "mmarco"},
+                {"mode": "keyword", "reranker": "mmarco"},
+                {"mode": "exact", "reranker": "mmarco"},
+                {"mode": "semantic", "min_rerank_score": 0.5},
+                {"mode": "keyword", "min_rerank_score": 0.5},
+                {"mode": "exact", "min_rerank_score": 0.5},
+                {"mode": "hybrid", "rerank": False, "reranker": "mmarco"},
+                {"mode": "hybrid", "rerank": False, "min_rerank_score": 0.5},
+                {"reranker": "unknown"},
+                {"rerank_top": 0},
+                {"window_seconds": 0},
+                {"stride_seconds": 0},
+                {"window_seconds": 30, "stride_seconds": 45},
                 {"mode": "keyword", "min_similarity": 0.2},
                 {"mode": "exact", "min_similarity": 0.2},
             ):
-                response = client.post(
-                    "/api/search", json={"query": "caption", **options}, headers=headers
-                )
-                self.assertEqual(response.status_code, 422, response.text)
+                with self.subTest(options=options):
+                    response = client.post(
+                        "/api/search",
+                        json={"query": "caption", **options},
+                        headers=headers,
+                    )
+                    self.assertEqual(response.status_code, 422, response.text)
 
     def test_web_supports_cli_search_and_collection_options(self):
         headers = {"X-YT-Request": "1"}
@@ -544,6 +586,113 @@ class WebTests(unittest.TestCase):
             finally:
                 manager.close()
 
+    def wait_status(self, manager, identifier, statuses, timeout=5):
+        deadline = time.monotonic() + timeout
+        while manager.store.get(identifier)["status"] not in statuses:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        return manager.store.get(identifier)["status"]
+
+    def test_shutdown_marks_running_job_interrupted_not_cancelled(self):
+        manager = JobManager(
+            self.config,
+            FakeSearch(),
+            collector_factory=lambda: FakeCollector(wait=True),
+        )
+        job = manager.submit({"target": "first", "mode": "direct"})
+        manager.start()
+        self.wait_status(manager, job["id"], {"running"})
+        manager.close()
+        self.assertEqual(manager.store.get(job["id"])["status"], "interrupted")
+
+    def test_shutdown_during_generate_model_wait_is_interrupted(self):
+        search = FakeSearch()
+        manager = JobManager(
+            self.config, search, collector_factory=lambda: FakeCollector()
+        )
+        with search.model_lock:
+            job = manager.submit({"target": "first", "mode": "generate"})
+            manager.start()
+            self.wait_status(manager, job["id"], {"running"})
+            manager.close()
+        self.assertEqual(manager.store.get(job["id"])["status"], "interrupted")
+
+    def test_user_cancel_stays_cancelled_and_shutdown_keeps_queued_job(self):
+        manager = JobManager(
+            self.config,
+            FakeSearch(),
+            collector_factory=lambda: FakeCollector(wait=True),
+        )
+        first = manager.submit({"target": "first", "mode": "direct"})
+        second = manager.submit({"target": "second", "mode": "direct"})
+        manager.start()
+        self.wait_status(manager, first["id"], {"running"})
+        manager.cancel(first["id"])
+        self.wait_status(manager, first["id"], {"cancelled"})
+        self.wait_status(manager, second["id"], {"running"})
+        manager.close()
+        self.assertEqual(manager.store.get(first["id"])["status"], "cancelled")
+        self.assertEqual(manager.store.get(second["id"])["status"], "interrupted")
+
+    def test_shutdown_keeps_queued_job_queued(self):
+        manager = JobManager(
+            self.config,
+            FakeSearch(),
+            collector_factory=lambda: FakeCollector(wait=True),
+        )
+        first = manager.submit({"target": "first", "mode": "direct"})
+        manager.start()
+        self.wait_status(manager, first["id"], {"running"})
+        manager._stopping.set()
+        queued = manager.store.create({"target": "later", "mode": "direct"})
+        manager.close()
+        self.assertEqual(manager.store.get(queued["id"])["status"], "queued")
+
+    def test_normal_collect_result_is_not_overridden_by_late_cancel(self):
+        class Finishing(FakeCollector):
+            def collect(self, request, on_event=None):
+                result = super().collect(request, on_event)
+                self.cancelled.set()  # cancel arrives after the work finished
+                return result
+
+        class Partial(Finishing):
+            def collect(self, request, on_event=None):
+                result = super().collect(request, on_event)
+                result["counts"] = counts(listed=2, indexed=1, errors=1)
+                return result
+
+        gateways = iter([Finishing(), Partial()])
+        manager = JobManager(
+            self.config, FakeSearch(), collector_factory=lambda: next(gateways)
+        )
+        first = manager.submit({"target": "first", "mode": "direct"})
+        second = manager.submit({"target": "second", "mode": "direct"})
+        manager.start()
+        try:
+            self.wait_status(manager, second["id"], {"completed", "partial"})
+            self.assertEqual(manager.store.get(first["id"])["status"], "completed")
+            self.assertEqual(manager.store.get(second["id"])["status"], "partial")
+        finally:
+            manager.close()
+
+    def test_collector_gateway_cancel_tolerates_worker_cleared_concurrently(self):
+        gateway = CollectorProcessGateway(self.config)
+        worker = Mock()
+        worker.interrupt.side_effect = lambda: setattr(gateway, "_worker", None)
+        gateway._worker = worker
+        with patch.object(CollectorProcessGateway, "CANCEL_GRACE_SECONDS", 60):
+            gateway.cancel()
+        timer = gateway._cancel_timer
+        assert timer is not None
+        timer.cancel()
+        self.assertTrue(gateway.cancelled.is_set())
+        self.assertEqual(timer.function, worker.force_stop)
+        gateway.force_stop()  # no worker: no error
+        gateway._worker = worker
+        worker.force_stop.side_effect = lambda: setattr(gateway, "_worker", None)
+        gateway.force_stop()
+        worker.force_stop.assert_called_once()
+
     def test_search_retries_with_fresh_worker_after_transport_failure(self):
         failed, replacement = Mock(), Mock()
         failed.call.side_effect = WorkerError("transport closed")
@@ -556,6 +705,75 @@ class WebTests(unittest.TestCase):
         failed.close.assert_called_once()
         self.assertEqual(replacement.call.call_args_list[0].args[0], "configure")
         self.assertEqual(replacement.call.call_args_list[1].args[0], "search")
+
+    def test_search_gateway_keeps_worker_for_query_options_and_reconfigures_session_options(
+        self,
+    ):
+        worker = Mock()
+        worker.call.side_effect = [None, [], [], None, [], None, []]
+        with patch("yt_web.gateways.ProcessWorker", return_value=worker):
+            gateway = SearchProcessGateway(self.config)
+            base = {
+                "mode": "hybrid",
+                "reranker": "mmarco",
+                "rerank_top": 40,
+                "min_rerank_score": None,
+                "window_seconds": 60.0,
+                "stride_seconds": 30.0,
+                "top": 5,
+                "moments_per_video": 3,
+                "min_similarity": None,
+            }
+            self.assertEqual(gateway.search_with_options("first", base), [])
+            self.assertEqual(
+                gateway.search_with_options(
+                    "second",
+                    {**base, "rerank_top": 15, "min_rerank_score": 0.25, "top": 10},
+                ),
+                [],
+            )
+            worker.close.assert_not_called()
+            self.assertEqual(
+                [call.args[0] for call in worker.call.call_args_list],
+                ["configure", "search", "search"],
+            )
+            configure_args = worker.call.call_args_list[0].args[1]
+            self.assertEqual(configure_args["reranker"], "mmarco")
+            self.assertEqual(configure_args["window_seconds"], 60.0)
+            self.assertEqual(configure_args["stride_seconds"], 30.0)
+            self.assertNotIn("rerank_top", configure_args)
+            self.assertNotIn("min_rerank_score", configure_args)
+            second_search_args = worker.call.call_args_list[2].args[1]
+            self.assertEqual(second_search_args["rerank_top"], 15)
+            self.assertEqual(second_search_args["min_rerank_score"], 0.25)
+            self.assertEqual(second_search_args["top"], 10)
+
+            self.assertEqual(
+                gateway.search_with_options("third", {**base, "reranker": "bge-m3"}),
+                [],
+            )
+            self.assertEqual(
+                gateway.search_with_options(
+                    "fourth",
+                    {
+                        **base,
+                        "reranker": "bge-m3",
+                        "window_seconds": 90.0,
+                        "stride_seconds": 45.0,
+                    },
+                ),
+                [],
+            )
+            self.assertEqual(worker.close.call_count, 2)
+            self.assertEqual(
+                worker.call.call_args_list[3].args[1]["reranker"], "bge-m3"
+            )
+            self.assertEqual(
+                worker.call.call_args_list[5].args[1]["window_seconds"], 90.0
+            )
+            self.assertEqual(
+                worker.call.call_args_list[5].args[1]["stride_seconds"], 45.0
+            )
 
     def test_cancel_before_worker_spawn_never_starts_process(self):
         worker = ProcessWorker(
@@ -580,10 +798,19 @@ class WebTests(unittest.TestCase):
                     {
                         "db": str(self.config.db),
                         "search_db": str(self.config.search_db),
+                        "mode": "keyword",
+                        "window_seconds": 45.0,
+                        "stride_seconds": 20.0,
                         "offline": True,
                     },
                 )
-                self.assertEqual(worker.call("search", {"query": "first"}), [])
+                self.assertEqual(
+                    worker.call(
+                        "search",
+                        {"query": "first", "rerank_top": 20, "min_rerank_score": None},
+                    ),
+                    [],
+                )
                 with self.assertRaises(WorkerError) as error:
                     worker.call("search", {"query": ""})
                 self.assertEqual(error.exception.kind, "ValueError")

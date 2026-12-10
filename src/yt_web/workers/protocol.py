@@ -1,7 +1,13 @@
-"""Reserve stdout for protocol messages even when model libraries print."""
+"""Reserve a private descriptor for protocol messages.
+
+Python ``sys.stdout`` is not enough: native libraries and child processes write
+to descriptor 1 directly. The RPC pipe is therefore moved to a private,
+non-inheritable descriptor and descriptor 1 is pointed at stderr.
+"""
 
 import json
 import logging
+import os
 import sys
 import threading
 from contextlib import suppress
@@ -25,7 +31,23 @@ class ProtocolLogHandler(logging.Handler):
 
 class Protocol:
     def __init__(self):
-        self.output = sys.stdout
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # os.dup returns a non-inheritable descriptor, so child processes never
+        # receive the protocol pipe.
+        output_fd = os.dup(1)
+        try:
+            self.output = os.fdopen(
+                output_fd, "w", encoding="utf-8", newline="\n", buffering=1
+            )
+        except BaseException:
+            os.close(output_fd)
+            raise
+        try:
+            os.dup2(2, 1)
+        except BaseException:
+            self.output.close()
+            raise
         sys.stdout = sys.stderr
         self.context: dict[str, str] = {}
         self.lock = threading.RLock()
@@ -47,6 +69,10 @@ class Protocol:
                 json.dumps({"type": message_type, **fields}, ensure_ascii=False) + "\n"
             )
             self.output.flush()
+
+    def close(self) -> None:
+        with self.lock:
+            self.output.close()
 
     def read(self) -> dict[str, Any] | None:
         line = sys.stdin.readline()
