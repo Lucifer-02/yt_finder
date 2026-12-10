@@ -94,6 +94,18 @@ Whisper giải mã với VAD, `condition_on_previous_text=False`, `word_timestam
 log chỉ ghi số lượng. `config` của engine là `<model>;decode=<phiên bản>`; đổi tham số
 giải mã/hậu lọc phải tăng phiên bản để cache generate coi bản cũ là không khớp.
 
+`faster-whisper` tính spectrogram cho toàn bộ đầu vào một lần (đo được khoảng 3,3
+GB/giờ), nên audio giải mã được đưa vào model lần lượt từng đoạn tối đa 30 phút. Điểm
+cắt là giữa khoảng lặng dài nhất (VAD) trong 60 giây cuối đoạn, hoặc đúng giới hạn nếu
+không có khoảng lặng; timestamp được cộng offset. Ngôn ngữ nhận dạng ở đoạn đầu tiên có
+tiếng nói được dùng cho các đoạn sau. Audio đã giải mã vẫn nằm trọn trong RAM. Việc chia
+đoạn không tăng phiên bản `decode`: audio ≤30 phút vẫn là một đoạn và transcript dài
+đã cache vẫn dùng được.
+
+Trên CUDA model chạy `int8_float32` (CPU: `int8`). Đo trên GTX 1650 với một clip 10
+phút, kiểu này nhanh hơn `int8_float16` khoảng 1,6 lần, dùng thêm khoảng 0,4 GB VRAM
+và văn bản trùng 99,3%; thay đổi này cũng không tăng phiên bản `decode`.
+
 `TranscriptionEngine` có `name`, `config`, `transcript_language`, `transcript(audio)`;
 factory ở `engines/__init__.py`, Whisper ở `engines/whisper.py`. `VideoSource` cung
 cấp transcript/audio và `transcript_mode`; `ChannelSource` thêm danh sách video,
