@@ -1,0 +1,9 @@
+name = "ytverif"
+defaultTargets = ["YtVerif", "oracle"]
+
+[[lean_lib]]
+name = "YtVerif"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"
