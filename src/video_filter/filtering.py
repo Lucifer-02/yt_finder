@@ -201,6 +201,10 @@ class VideoFilter:
                             title=version_row["title"],
                             description=version_row["description"],
                             segments=segments,
+                            url_template=(
+                                f"https://www.youtube.com/watch?v={video_id}"
+                                "&t={seconds}s"
+                            ),
                             # Field names follow contracts.TranscriptMetadata.
                             metadata=(
                                 ("channel_id", version_row["channel_id"]),

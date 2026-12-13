@@ -38,6 +38,7 @@ def video(video_id="v", lines=None) -> VideoTranscript:
         video_id,
         "title",
         tuple(TranscriptSegment(t, float(s), 5.0) for s, t in lines),
+        url_template=f"https://www.youtube.com/watch?v={video_id}&t={{seconds}}s",
     )
 
 

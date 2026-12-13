@@ -127,6 +127,7 @@ class MultipleMomentTests(unittest.TestCase):
             video_id="a",
             title="title",
             description="",
+            url_template="https://www.youtube.com/watch?v=a&t={seconds}s",
             segments=tuple(
                 TranscriptSegment("needle", start, 5) for start in (0, 120, 600, 900)
             ),

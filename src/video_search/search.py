@@ -146,8 +146,9 @@ def _raw_logits(logits):
 _segment_start = attrgetter("start")
 
 
-def _watch_url(video_id: str, seconds: float) -> str:
-    return f"https://www.youtube.com/watch?v={video_id}&t={int(seconds)}s"
+def _moment_url(template: str, seconds: float) -> str:
+    """Fill the caller's link template; search knows nothing else about the source."""
+    return template.replace("{seconds}", str(int(seconds)))
 
 
 def _normalize_exact(text: str) -> str:
@@ -700,9 +701,10 @@ class SearchEngine:
             )
         self._apply_focus(query, grouped, query_vector)
         results: list[SearchResult] = []
-        for video_id, (window, moments) in grouped.items():
+        for window, moments in grouped.values():
+            template = window.get("url_template", "")
             for moment in moments:
-                moment["url"] = _watch_url(video_id, moment["focus"])
+                moment["url"] = _moment_url(template, moment["focus"])
             # Top-level fields mirror the best moment for older consumers and evaluation.
             best = moments[0]
             item: SearchResult = {
@@ -713,6 +715,7 @@ class SearchEngine:
                 "url": best["url"],
                 "moments": moments,
             }
+            item.pop("url_template", None)  # results carry finished links only
             if "rerank_score" in best:
                 item["rerank_score"] = best["rerank_score"]
             results.append(item)

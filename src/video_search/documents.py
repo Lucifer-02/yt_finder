@@ -26,6 +26,8 @@ class VideoTranscript:
     description: str = ""
     # Opaque (name, value) pairs passed through to windows and results.
     metadata: tuple[tuple[str, str], ...] = ()
+    # Link to the video; search replaces "{seconds}" with the moment to open.
+    url_template: str = ""
 
 
 class Window(TypedDict):
@@ -34,6 +36,7 @@ class Window(TypedDict):
     video_id: str
     title: str
     description: NotRequired[str]
+    url_template: NotRequired[str]
     start: float
     end: float
     text: str
@@ -77,6 +80,7 @@ def windows_for_video(
             "video_id": video.video_id,
             "title": video.title,
             "description": video.description,
+            "url_template": video.url_template,
             "start": anchor,
             "end": max(s.start + s.duration for s in group),
             "text": " ".join(s.text.strip() for s in group),

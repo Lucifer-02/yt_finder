@@ -45,6 +45,7 @@ def window(text, video="v", start=0, title="", description="") -> FilteredWindow
         "channel_title": "channel",
         "title": title,
         "description": description,
+        "url_template": f"https://www.youtube.com/watch?v={video}&t={{seconds}}s",
         "transcript_source": "youtube",
         "source_mode": "manual",
         "language": "vi",
@@ -735,6 +736,7 @@ class SearchTests(unittest.TestCase):
             video_id="vid-refine",
             title="Chủ đề sức khỏe",
             description="",
+            url_template="https://www.youtube.com/watch?v=vid-refine&t={seconds}s",
             segments=(
                 TranscriptSegment("chào mừng các bạn quay lại kênh", 0.0, 10.0),
                 TranscriptSegment("hôm nay trời rất đẹp và mát mẻ", 12.0, 10.0),

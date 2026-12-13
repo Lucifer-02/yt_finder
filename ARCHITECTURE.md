@@ -164,13 +164,15 @@ nội dung cho mỗi video, trả `list[video_search.documents.VideoTranscript]`
 Video/segment là bất biến. Bộ lọc không tải model, chia cửa sổ hoặc ghi search cache.
 
 **Hợp đồng đầu vào của search** do `video_search.documents` định nghĩa:
-`VideoTranscript(video_id, title, segments, description="", metadata=())` với
+`VideoTranscript(video_id, title, segments, description="", metadata=(), url_template="")` với
 `TranscriptSegment(text, start, duration)`. Search không biết dữ liệu đến từ đâu.
 `metadata` là các cặp (tên, giá trị) được chép nguyên vào cửa sổ và kết quả, không
 tham gia xếp hạng. `video_filter.contracts.TranscriptMetadata` liệt kê các field
 collector mà filter gửi qua (`channel_id`, `channel_title`, `transcript_source`,
 `source_mode`, `language`, `transcript_config`), nên JSON kết quả vẫn phẳng như cũ.
-Link kết quả hiện vẫn được search dựng theo dạng YouTube từ `video_id`.
+`url_template` là link video do filter cấp; search chỉ thay `{seconds}` bằng mốc
+`focus` (số nguyên), không biết nguồn video là gì. Không có mẫu thì `url` rỗng;
+kết quả chỉ chứa link đã điền, không chứa mẫu.
 Cấu hình chung của filter và search nằm ở `yt_workflows.search_config.SearchConfig`.
 Search cache chỉ mở file mới, rỗng hoặc đã là cache (có bảng `embedding_vectors`).
 
