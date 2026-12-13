@@ -53,18 +53,6 @@ theorem group_nonempty (hw : 0 < w) (l : List Seg) (a : Int) :
         simp [this]
       · exact ih _ o ho
 
-private theorem takeWhile_all {α} (p : α → Bool) (l : List α) :
-    ∀ x ∈ l.takeWhile p, p x = true := by
-  induction l with
-  | nil => simp
-  | cons y ys ih =>
-    rw [List.takeWhile_cons]; split
-    · intro x hx
-      rcases List.mem_cons.1 hx with rfl | hx
-      · assumption
-      · exact ih x hx
-    · simp
-
 /-- Nothing in a window starts a whole window after its anchor. -/
 theorem group_bounded (l : List Seg) (a : Int) :
     ∀ o ∈ windows w s a l, ∀ y ∈ o.2, y.start < o.1 + w := by
@@ -75,7 +63,7 @@ theorem group_bounded (l : List Seg) (a : Int) :
     · exact ih a
     · intro o ho y hy
       rcases List.mem_cons.1 ho with rfl | ho
-      · have := takeWhile_all _ _ y hy
+      · have := List.all_eq_true.1 List.all_takeWhile y hy
         simpa using this
       · exact ih _ o ho y hy
 

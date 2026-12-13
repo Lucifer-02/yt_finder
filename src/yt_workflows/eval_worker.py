@@ -9,6 +9,7 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 from .config import DATA_DIR, EvaluationRequest
+from .logfiles import LIBRARY_NAMESPACES
 
 _output = sys.stdout
 _send_lock = threading.Lock()
@@ -63,7 +64,7 @@ def main():
         if request.offline:
             os.environ["HF_HUB_OFFLINE"] = "1"
         handler = ProtocolLogs()
-        for namespace in ("yt_workflows", "video_search", "video_filter"):
+        for namespace in LIBRARY_NAMESPACES:
             logger = logging.getLogger(namespace)
             logger.addHandler(handler)
             logger.setLevel(logging.DEBUG)

@@ -322,8 +322,6 @@ class ToolTests(unittest.TestCase):
                     "--search-db",
                     str(cache_path),
                     "--json",
-                    "--log-file",
-                    str(self.root / "cli.jsonl"),
                 ]
             )
         self.assertEqual(hashlib.sha256(self.db_path.read_bytes()).digest(), before)
@@ -336,32 +334,14 @@ class ToolTests(unittest.TestCase):
     def test_same_source_and_cache_file_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             search_main(
-                [
-                    "query",
-                    "--db",
-                    str(self.db_path),
-                    "--search-db",
-                    str(self.db_path),
-                    "--log-file",
-                    str(self.root / "cli.jsonl"),
-                ]
+                ["query", "--db", str(self.db_path), "--search-db", str(self.db_path)]
             )
 
     def test_hardlinked_source_and_cache_file_rejected(self):
         alias = self.root / "alias.sqlite3"
         os.link(self.db_path, alias)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            search_main(
-                [
-                    "query",
-                    "--db",
-                    str(self.db_path),
-                    "--search-db",
-                    str(alias),
-                    "--log-file",
-                    str(self.root / "cli.jsonl"),
-                ]
-            )
+            search_main(["query", "--db", str(self.db_path), "--search-db", str(alias)])
 
 
 if __name__ == "__main__":

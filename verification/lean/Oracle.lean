@@ -34,12 +34,21 @@ def runSplit : List Int → List Int
     else [-1]
   | _ => [-1]
 
+/-- A list of `(start, dur)` pairs prefixed by its length. -/
+def segments : List Int → List Windows.Seg × List Int :=
+  many fun
+    | a :: d :: r => (⟨a, d⟩, r)
+    | _ => (⟨0, 0⟩, [])
+
+/-- A list of videos, each `id, tag` and its segments, prefixed by its length. -/
+def videos : List Int → List (Search.Video Int) × List Int :=
+  many fun
+    | i :: tag :: r => let (g, r) := segments r; (⟨i.toNat, g, tag⟩, r)
+    | _ => (⟨0, [], 0⟩, [])
+
 def runWindows : List Int → List Int
   | w :: s :: rest =>
-    let seg : List Int → Windows.Seg × List Int
-      | a :: d :: r => (⟨a, d⟩, r)
-      | _ => (⟨0, 0⟩, [])
-    (Windows.windows w s (-s) (many seg rest).1).flatMap fun (anchor, g) =>
+    (Windows.windows w s (-s) (segments rest).1).flatMap fun (anchor, g) =>
       [anchor, (g.length : Int)] ++ g.flatMap (fun x => [x.start, x.dur])
   | _ => [-1]
 
@@ -72,12 +81,6 @@ def runCounts (args : List Int) : List Int :=
   let c := Counts.run l
   [c.cached, c.indexed, c.unavailable, c.errors, c.blocked, Counts.deferred l].map Int.ofNat
 
-/-- A list of `(start, dur)` pairs prefixed by its length. -/
-def segments : List Int → List Windows.Seg × List Int :=
-  many fun
-    | a :: d :: r => (⟨a, d⟩, r)
-    | _ => (⟨0, 0⟩, [])
-
 def runSelect (args : List Int) : List Int :=
   let one : List Int → Selection.Version × List Int
     | v :: p :: r => let (s, r) := segments r; (⟨v.toNat, p.toNat, s⟩, r)
@@ -91,13 +94,10 @@ def runBisect : List Int → List Int
 
 def runSearch : List Int → List Int
   | w :: s :: top :: per :: rest =>
-    let video : List Int → Search.Video Int × List Int
-      | i :: tag :: r => let (g, r) := segments r; (⟨i.toNat, g, tag⟩, r)
-      | _ => (⟨0, [], 0⟩, [])
     let score : List Int → ((Nat × Int) × Int) × List Int
       | v :: a :: q :: r => (((v.toNat, a), q), r)
       | _ => (((0, 0), 0), [])
-    let (vs, rest) := many video rest
+    let (vs, rest) := videos rest
     let table := (many score rest).1
     let of (c : Moments.Cand) := (table.lookup (c.video, c.start)).getD 0
     let rank : Search.Ranker := fun _ cs =>
@@ -108,10 +108,7 @@ def runSearch : List Int → List Int
   | _ => [-1]
 
 def runAccepts (args : List Int) : List Int :=
-  let video : List Int → Search.Video Int × List Int
-    | i :: tag :: r => let (g, r) := segments r; (⟨i.toNat, g, tag⟩, r)
-    | _ => (⟨0, [], 0⟩, [])
-  [if Search.accepts (many video args).1 then 1 else 0]
+  [if Search.accepts (videos args).1 then 1 else 0]
 
 def handle (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with

@@ -395,18 +395,7 @@ class CollectorTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(SystemExit),
         ):
-            main(
-                [
-                    "collect",
-                    "@channel",
-                    "--mode",
-                    "direct",
-                    "--engine",
-                    "whisper",
-                    "--log-file",
-                    str(Path(self.tmp.name) / "cli.jsonl"),
-                ]
-            )
+            main(["collect", "@channel", "--mode", "direct", "--engine", "whisper"])
         factory.assert_not_called()
         with self.assertRaisesRegex(ValueError, "Unknown transcription engine"):
             create_engine("unknown", "model", "cpu")
@@ -494,15 +483,5 @@ class CollectorTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit),
             ):
-                main(
-                    [
-                        "collect",
-                        "@channel",
-                        "--mode",
-                        "direct",
-                        *language_args,
-                        "--log-file",
-                        str(Path(self.tmp.name) / "cli.jsonl"),
-                    ]
-                )
+                main(["collect", "@channel", "--mode", "direct", *language_args])
             source.assert_not_called()

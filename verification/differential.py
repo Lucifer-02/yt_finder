@@ -150,13 +150,7 @@ def moments_case(rng, engine):
         passages.append(
             {
                 "video_id": str(video),
-                "channel_id": "c",
-                "channel_title": "c",
                 "title": "t",
-                "transcript_source": "youtube",
-                "source_mode": "manual",
-                "language": "vi",
-                "transcript_config": "",
                 "start": start,
                 "end": end,
                 "text": "x",

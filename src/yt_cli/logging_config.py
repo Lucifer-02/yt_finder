@@ -16,6 +16,7 @@ from yt_workflows.logfiles import (
 from yt_workflows.logfiles import (
     DEFAULT_BACKUPS,
     DEFAULT_MAX_BYTES,
+    LIBRARY_NAMESPACES,
     LockedRotatingFileHandler,
     SafeExternalHandler,
     validate_log_path,
@@ -27,13 +28,8 @@ from yt_workflows.logfiles import (
     redact as redact,
 )
 
-NAMESPACES = (
-    "yt_cli",
-    "yt_workflows",
-    "transcript_collector",
-    "video_search",
-    "video_filter",
-)
+NAMESPACES = ("yt_cli", *LIBRARY_NAMESPACES)
+DEFAULT_LOG_FILE: str = "data/logs/cli.jsonl"
 
 
 class RunContext(logging.Filter):
@@ -51,8 +47,8 @@ class RunContext(logging.Filter):
 def add_logging_arguments(parser: argparse.ArgumentParser, *, inherited=False) -> None:
     parser.add_argument(
         "--log-file",
-        default=argparse.SUPPRESS if inherited else "data/logs/cli.jsonl",
-        help="rotating detailed JSONL log (default: data/logs/cli.jsonl)",
+        default=argparse.SUPPRESS if inherited else DEFAULT_LOG_FILE,
+        help=f"rotating detailed JSONL log (default: {DEFAULT_LOG_FILE})",
     )
     parser.add_argument(
         "--log-level",
@@ -73,7 +69,7 @@ def validate_logging_arguments(args, parser):
 @contextmanager
 def command_logging(
     command: str,
-    log_file: str | None = "data/logs/cli.jsonl",
+    log_file: str | None = DEFAULT_LOG_FILE,
     log_level: str | None = "INFO",
     *,
     max_bytes: int = DEFAULT_MAX_BYTES,

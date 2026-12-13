@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 import numpy as np
 
 from .cache import EmbeddingStore, clean_description, lexical_signature
-from .config import use_rerank, validate_reranking
+from .config import selected_reranker, validate_reranking
 from .documents import (
     TranscriptSegment,
     VideoTranscript,
@@ -950,7 +950,7 @@ def search(
         model_name=model_name,
         batch_size=batch_size,
         device=device,
-        reranker_name=resolve_reranker(reranker) if use_rerank(mode, rerank) else None,
+        reranker_name=selected_reranker(mode, rerank, reranker),
         mode=mode,
         window_seconds=window_seconds,
         stride_seconds=stride_seconds,

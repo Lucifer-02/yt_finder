@@ -5,11 +5,12 @@ from pathlib import Path
 
 from video_filter.filtering import VideoFilters
 from video_filter.predicate import compile_where
-from video_search.config import use_rerank, validate_reranking
+from video_search.config import selected_reranker, use_rerank, validate_reranking
 from video_search.documents import validate_windowing
-from video_search.models import DEFAULT_RERANKER_KEY, resolve_reranker
+from video_search.models import DEFAULT_RERANKER_KEY
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+from .config import DATA_DIR
+from .paths import aliases, protected_variants
 
 
 @dataclass(frozen=True)
@@ -38,10 +39,7 @@ class SearchConfig:
 
     @property
     def resolved_reranker(self) -> str | None:
-        return resolve_reranker(self.reranker) if self.use_rerank else None
-
-    def validate_reranking(self) -> None:
-        validate_reranking(self.mode, self.rerank, self.reranker)
+        return selected_reranker(self.mode, self.rerank, self.reranker)
 
     def filters(self) -> VideoFilters:
         return VideoFilters(
@@ -71,7 +69,7 @@ class SearchConfig:
             raise ValueError("Choose hybrid, semantic, keyword, or exact search mode.")
         if not self.reranker.strip():
             raise ValueError("Reranker model cannot be empty.")
-        self.validate_reranking()
+        validate_reranking(self.mode, self.rerank, self.reranker)
         if self.rerank_top < 1:
             raise ValueError("Rerank top must be greater than zero.")
         validate_windowing(self.window_seconds, self.stride_seconds)
@@ -83,20 +81,10 @@ class SearchConfig:
             raise ValueError("Choose cpu or cuda as device.")
         source = Path(self.db).expanduser().resolve()
         cache = Path(self.search_db).expanduser().resolve()
-        source_files = [
-            Path(str(base) + suffix)
-            for base in {source, Path(self.db).expanduser().absolute()}
-            for suffix in ("", "-wal", "-shm", "-journal")
-        ]
-        cache_files = [
-            Path(str(base) + suffix)
-            for base in {cache, Path(self.search_db).expanduser().absolute()}
-            for suffix in ("", "-wal", "-shm", "-journal")
-        ]
         if any(
-            left == right or (left.exists() and right.exists() and left.samefile(right))
-            for left in source_files
-            for right in cache_files
+            aliases(left, right)
+            for left in protected_variants(self.db)
+            for right in protected_variants(self.search_db)
         ):
             raise ValueError(
                 "The vector cache must be different from the transcript database."

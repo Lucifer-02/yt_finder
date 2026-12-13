@@ -8,6 +8,11 @@ def use_rerank(mode: str, rerank: bool | None) -> bool:
     return mode == "hybrid" if rerank is None else rerank
 
 
+def selected_reranker(mode: str, rerank: bool | None, reranker: str) -> str | None:
+    """Full name of the Cross-Encoder to load, or None when reranking is off."""
+    return resolve_reranker(reranker) if use_rerank(mode, rerank) else None
+
+
 def validate_reranking(mode: str, rerank: bool | None, reranker: str) -> None:
     """Reject reranker options that the selected mode or rerank switch would ignore."""
     # Compare normalized models so aliases and full names behave identically; the

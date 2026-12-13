@@ -96,6 +96,13 @@ def windows_for_video(
 ) -> list[Window]:
     validate_windowing(window, stride)
     result: list[Window] = []
+    shared = {
+        **dict(video.metadata),
+        "video_id": video.video_id,
+        "title": video.title,
+        "description": video.description,
+        "url_template": video.url_template,
+    }
     anchor = -stride
     for i, segment in enumerate(segments):
         if segment.start < anchor + stride:
@@ -108,11 +115,7 @@ def windows_for_video(
                 break
             group.append(following)
         item = {
-            **dict(video.metadata),
-            "video_id": video.video_id,
-            "title": video.title,
-            "description": video.description,
-            "url_template": video.url_template,
+            **shared,
             "start": anchor,
             "end": max(s.start + s.duration for s in group),
             "text": " ".join(s.text.strip() for s in group),

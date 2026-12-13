@@ -6,10 +6,11 @@ import logging
 import re
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from video_search.documents import TranscriptSegment, VideoTranscript
 
+from .contracts import TranscriptMetadata
 from .predicate import CompiledPredicate, SQLScalar, compile_where
 
 if TYPE_CHECKING:
@@ -17,6 +18,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 YOUTUBE_MODES = ("manual", "auto_generated", "translated", "unknown")
+
+
+def _metadata_pairs(metadata: TranscriptMetadata) -> tuple[tuple[str, str], ...]:
+    """Flatten the typed fields into the opaque pairs of the search input."""
+    return cast(tuple[tuple[str, str], ...], tuple(metadata.items()))
 
 
 def validate_filters(source: str, language: str, source_mode: str | None) -> None:
@@ -205,14 +211,15 @@ class VideoFilter:
                                 f"https://www.youtube.com/watch?v={video_id}"
                                 "&t={seconds}s"
                             ),
-                            # Field names follow contracts.TranscriptMetadata.
-                            metadata=(
-                                ("channel_id", version_row["channel_id"]),
-                                ("channel_title", version_row["channel_title"]),
-                                ("transcript_source", version_row["source"]),
-                                ("source_mode", version_row["source_mode"]),
-                                ("language", version_row["language"]),
-                                ("transcript_config", version_row["config"]),
+                            metadata=_metadata_pairs(
+                                TranscriptMetadata(
+                                    channel_id=version_row["channel_id"],
+                                    channel_title=version_row["channel_title"],
+                                    transcript_source=version_row["source"],
+                                    source_mode=version_row["source_mode"],
+                                    language=version_row["language"],
+                                    transcript_config=version_row["config"],
+                                )
                             ),
                         )
                     )

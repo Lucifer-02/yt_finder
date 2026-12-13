@@ -13,6 +13,8 @@ import threading
 from contextlib import suppress
 from typing import Any
 
+from yt_workflows.logfiles import LIBRARY_NAMESPACES
+
 from ..logs import record_payload
 
 
@@ -52,13 +54,7 @@ class Protocol:
         self.context: dict[str, str] = {}
         self.lock = threading.RLock()
         self.handler = ProtocolLogHandler(self)
-        for name in (
-            "transcript_collector",
-            "video_search",
-            "video_filter",
-            "yt_workflows",
-            "yt_web.workers",
-        ):
+        for name in (*LIBRARY_NAMESPACES, "yt_web.workers"):
             logger = logging.getLogger(name)
             logger.setLevel(logging.DEBUG)
             logger.addHandler(self.handler)

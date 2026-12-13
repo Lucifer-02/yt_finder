@@ -291,8 +291,6 @@ class PlaylistCollectionTests(unittest.TestCase):
                         "--mode",
                         mode,
                         *options,
-                        "--log-file",
-                        str(self.path.parent / "cli.jsonl"),
                     ]
                 )
             self.assertEqual(collect.call_args.args[2], PLAYLIST)

@@ -37,6 +37,14 @@ _STANDARD_RECORD_FIELDS = set(logging.makeLogRecord({}).__dict__) | {
     "asctime",
 }
 
+# Loggers of the libraries and shared workflows; each process adds its own adapter.
+LIBRARY_NAMESPACES = (
+    "yt_workflows",
+    "transcript_collector",
+    "video_search",
+    "video_filter",
+)
+
 
 def redact(value: object) -> str:
     """Do not persist credentials, signed download URLs, or exception payloads."""
