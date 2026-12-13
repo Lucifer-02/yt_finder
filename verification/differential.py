@@ -5,6 +5,7 @@ Usage (from the repository root):
     uv run --locked python verification/differential.py [cases] [seed]
 """
 
+import bisect
 import contextlib
 import logging
 import random
@@ -27,6 +28,8 @@ from transcript_collector.errors import (
     VideoNotReady,
 )
 from transcript_collector.store import TranscriptStore
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter, VideoFilters
 from video_search.cache import EmbeddingStore
 from video_search.documents import (
     TranscriptSegment,
@@ -81,7 +84,7 @@ def windows_case(rng):
         starts.sort()
     # The duration doubles as a unique id so groups can be compared exactly.
     segments = [(a, rng.randint(0, 20) * 100 + i) for i, a in enumerate(starts)]
-    video = VideoTranscript("v", "c", "c", "t", "", "youtube", "manual", "vi", "", ())
+    video = VideoTranscript("v", "t", ())
     windows = windows_for_video(
         video,
         tuple(TranscriptSegment(f"s{d % 100}", a, d) for a, d in segments),
@@ -273,6 +276,119 @@ def counts_case(rng):
     return "counts " + ints(*request), ints(*(counts[k] for k in keys))
 
 
+# Priority documented in ARCHITECTURE.md: YouTube modes first, then generated.
+VERSIONS = [
+    ("youtube", "manual"),
+    ("youtube", "auto_generated"),
+    ("youtube", "translated"),
+    ("youtube", "unknown"),
+    ("generate", "other"),
+    ("generate", "whisper"),
+]
+
+
+def select_case(rng):
+    """The real SQL filter against the model of its selection loop."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = str(Path(directory) / "db.sqlite3")
+        with contextlib.closing(TranscriptStore(path)) as store:
+            store.save_channel(Channel("c", "c", "https://example.test/c"))
+            db = store.db
+            versions = []
+            with db:
+                for video in range(rng.randint(1, 5)):
+                    db.execute(
+                        "INSERT INTO videos VALUES(?,?,?,?)", (str(video), "c", "t", "")
+                    )
+                    for rank in rng.sample(range(6), rng.randint(0, 4)):
+                        source, mode = VERSIONS[rank]
+                        key = (str(video), "vi", source, mode)
+                        db.execute(
+                            "INSERT INTO transcripts VALUES(?,?,?,?,?,?)",
+                            (*key, "", "2026-01-01"),
+                        )
+                        # Stored order is shuffled; blank text makes a part unusable.
+                        parts = [
+                            (rng.randint(0, 50), rng.choice(["x", "x", "  "]))
+                            for _ in range(rng.randint(0, 4))
+                        ]
+                        for position, (start, text) in enumerate(parts):
+                            db.execute(
+                                "INSERT INTO transcript_parts VALUES(?,?,?,?,?,?,?,?)",
+                                (*key, position, start, 1, text),
+                            )
+                        starts = sorted(a for a, text in parts if text.strip())
+                        versions.append((video, rank, starts))
+        by_where = rng.random() < 0.5
+        if not by_where:  # the default vi/auto policy never falls back to "other"
+            versions = [v for v in versions if VERSIONS[v[1]][1] != "other"]
+        with contextlib.closing(Corpus(path)) as corpus:
+            selector = VideoFilter(corpus)
+            videos = (
+                selector.select_where("language = 'vi'")
+                if by_where
+                else selector.select(VideoFilters())
+            )
+    versions.sort(key=lambda v: (v[0], v[1]))
+    request = [len(versions)]
+    for video, rank, starts in versions:
+        request += [video, rank, len(starts)] + [x for a in starts for x in (a, 1)]
+    expected = []
+    for v in videos:
+        meta = dict(v.metadata)
+        rank = VERSIONS.index((meta["transcript_source"], meta["source_mode"]))
+        expected += [v.video_id, rank, len(v.segments)]
+        expected += [int(s.start) for s in v.segments]
+    return "select " + ints(*request), ints(*expected)
+
+
+def bisect_case(rng):
+    values = [rng.randint(0, 20) for _ in range(rng.randint(0, 15))]
+    if rng.random() < 0.6:
+        values.sort()
+    x = rng.randint(-2, 22)
+    return "bisect " + ints(x, len(values), *values), ints(
+        bisect.bisect_left(values, x)
+    )
+
+
+def search_case(rng, engine):
+    """Whole path: videos -> windows -> ranking -> moments -> attributed results."""
+    top, per = rng.randint(1, 5), rng.randint(1, 4)
+    videos, table, request_videos = [], {}, []
+    for video in range(rng.randint(1, 5)):
+        starts = sorted(rng.randint(0, 200) for _ in range(rng.randint(1, 8)))
+        segments = tuple(
+            TranscriptSegment(f"w{video}-{i}", a, rng.randint(0, 40))
+            for i, a in enumerate(starts)
+        )
+        tag = rng.randint(0, 99)  # arbitrary metadata must come back untouched
+        videos.append(
+            VideoTranscript(str(video), "t", segments, metadata=(("tag", str(tag)),))
+        )
+        request_videos += [video, tag, len(segments)]
+        request_videos += [v for s in segments for v in (s.start, s.duration)]
+    engine.prepare(videos)
+    for p in engine.passages:
+        table[p["video_id"], p["start"]] = rng.randint(0, 5)
+    with patch(
+        "video_search.search.exact_scores",
+        lambda _query, passages: np.array(
+            [table[p["video_id"], p["start"]] for p in passages], dtype=np.float64
+        ),
+    ):
+        results = engine.search("q", videos, top=top, moments_per_video=per)
+    request = [engine.window_seconds, engine.stride_seconds, top, per, len(videos)]
+    request += request_videos + [len(table)]
+    for (video, start), score in table.items():
+        request += [video, start, score]
+    expected = []
+    for r in results:
+        expected += [r["video_id"], r["tag"], len(r["moments"])]
+        expected += [v for m in r["moments"] for v in (m["start"], m["end"])]
+    return "search " + ints(*request), ints(*expected)
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)
     total = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
@@ -289,6 +405,9 @@ def main() -> int:
             "filter": filter_case,
             "moments": lambda rng: moments_case(rng, engine),
             "counts": counts_case,
+            "select": select_case,
+            "bisect": bisect_case,
+            "search": lambda rng: search_case(rng, engine),
         }
         for name, make in makers.items():
             rng = random.Random(f"{seed}:{name}")

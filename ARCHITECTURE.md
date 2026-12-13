@@ -175,6 +175,9 @@ collector mà filter gửi qua (`channel_id`, `channel_title`, `transcript_sourc
 kết quả chỉ chứa link đã điền, không chứa mẫu.
 Cấu hình chung của filter và search nằm ở `yt_workflows.search_config.SearchConfig`.
 Search cache chỉ mở file mới, rỗng hoặc đã là cache (có bảng `embedding_vectors`).
+Bên cấp đầu vào phải bảo đảm, search không tự kiểm tra: `video_id` không trùng,
+segment xếp theo `start`, `start >= 0`. Chứng minh và phản ví dụ:
+[verification/README.md](verification/README.md).
 
 - Bộ lọc: kênh (ID/tên chính xác/URL canonical), ID video, ngôn ngữ, nguồn, mode.
   `video_ids=None` chọn tất cả; tuple/list rỗng chọn không video nào. Các ID OR với

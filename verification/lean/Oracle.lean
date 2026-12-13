@@ -72,6 +72,41 @@ def runCounts (args : List Int) : List Int :=
   let c := Counts.run l
   [c.cached, c.indexed, c.unavailable, c.errors, c.blocked, Counts.deferred l].map Int.ofNat
 
+/-- A list of `(start, dur)` pairs prefixed by its length. -/
+def segments : List Int → List Windows.Seg × List Int :=
+  many fun
+    | a :: d :: r => (⟨a, d⟩, r)
+    | _ => (⟨0, 0⟩, [])
+
+def runSelect (args : List Int) : List Int :=
+  let one : List Int → Selection.Version × List Int
+    | v :: p :: r => let (s, r) := segments r; (⟨v.toNat, p.toNat, s⟩, r)
+    | _ => (⟨0, 0, []⟩, [])
+  (Selection.select (many one args).1).flatMap fun v =>
+    [(v.video : Int), (v.prio : Int), (v.segs.length : Int)] ++ v.segs.map (·.start)
+
+def runBisect : List Int → List Int
+  | x :: n :: rest => [(Bisect.bisect (rest.take n.toNat) x : Int)]
+  | _ => [-1]
+
+def runSearch : List Int → List Int
+  | w :: s :: top :: per :: rest =>
+    let video : List Int → Search.Video Int × List Int
+      | i :: tag :: r => let (g, r) := segments r; (⟨i.toNat, g, tag⟩, r)
+      | _ => (⟨0, [], 0⟩, [])
+    let score : List Int → ((Nat × Int) × Int) × List Int
+      | v :: a :: q :: r => (((v.toNat, a), q), r)
+      | _ => (((0, 0), 0), [])
+    let (vs, rest) := many video rest
+    let table := (many score rest).1
+    let of (c : Moments.Cand) := (table.lookup (c.video, c.start)).getD 0
+    let rank : Search.Ranker := fun _ cs =>
+      (cs.filter (fun c => 0 < of c)).mergeSort (fun a b => of b ≤ of a)
+    (Search.search w s top.toNat per.toNat rank vs).flatMap fun r =>
+      [(r.video : Int), r.extra, (r.moments.length : Int)]
+        ++ r.moments.flatMap (fun m => [m.start, m.stop])
+  | _ => [-1]
+
 def handle (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | cmd :: args =>
@@ -82,6 +117,9 @@ def handle (line : String) : String :=
       | "filter" => runFilter ints
       | "moments" => runMoments ints
       | "counts" => runCounts ints
+      | "select" => runSelect ints
+      | "bisect" => runBisect ints
+      | "search" => runSearch ints
       | _ => [-1]
     " ".intercalate (out.map toString)
   | [] => ""

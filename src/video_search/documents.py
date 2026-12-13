@@ -3,6 +3,12 @@
 Search knows nothing about where videos come from: whoever selects them builds these
 objects. Anything else it wants shown with a result goes into ``metadata``, which is
 copied to every window and result but never interpreted.
+
+Callers must guarantee the following; search does not check them:
+
+- ``video_id`` is unique, otherwise moments are mixed between videos;
+- segments are ordered by ``start`` (result focus uses binary search);
+- every ``start`` is non-negative, otherwise the segment is not searchable.
 """
 
 import math
