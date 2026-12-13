@@ -86,8 +86,8 @@ class EngineTests(unittest.TestCase):
     def test_defaults_and_config(self):
         engine = WhisperEngine()
         self.assertEqual(engine.model_name, "large-v3-turbo")
-        self.assertEqual(engine.config, "large-v3-turbo;decode=2")
-        self.assertEqual(WhisperEngine("small").config, "small;decode=2")
+        self.assertEqual(engine.config, "large-v3-turbo;decode=3")
+        self.assertEqual(WhisperEngine("small").config, "small;decode=3")
 
     def test_transcribe_kwargs_and_filtering(self):
         engine, result = self.run_engine(["Xin chào", "x", "x", "x", "ghiền mì gõ"])

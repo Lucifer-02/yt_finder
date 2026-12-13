@@ -17,7 +17,7 @@ from . import DEFAULT_WHISPER_MODEL
 
 logger = logging.getLogger(__name__)
 
-DECODE_VERSION = 2
+DECODE_VERSION = 3
 MIN_COLLAPSED_RUN = 3
 SAMPLE_RATE = 16000
 # faster-whisper builds the spectrogram of its whole input at once (~3.3 GB per hour),
