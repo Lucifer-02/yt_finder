@@ -80,11 +80,23 @@ class VideoURLTests(unittest.TestCase):
         ):
             with (
                 self.subTest(target=target),
+                tempfile.TemporaryDirectory() as directory,
                 patch.object(YouTube, "_extract") as extract,
                 contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit) as exc,
             ):
-                main(["collect", target, "--mode", "direct", "--language", "vi"])
+                main(
+                    [
+                        "collect",
+                        target,
+                        "--mode",
+                        "direct",
+                        "--language",
+                        "vi",
+                        "--log-file",
+                        str(Path(directory) / "cli.jsonl"),
+                    ]
+                )
             self.assertEqual(exc.exception.code, 1)
             extract.assert_not_called()
 
@@ -181,6 +193,8 @@ class SingleVideoTests(unittest.TestCase):
             "direct",
             "--language",
             "vi",
+            "--log-file",
+            str(self.path.parent / "cli.jsonl"),
         ]
         with (
             patch.object(
@@ -268,7 +282,16 @@ class SingleVideoTests(unittest.TestCase):
             ydl.params = settings
             return ydl
 
-        args = ["--db", str(self.path), "collect", URL, "--mode", "generate"]
+        args = [
+            "--db",
+            str(self.path),
+            "collect",
+            URL,
+            "--mode",
+            "generate",
+            "--log-file",
+            str(self.path.parent / "cli.jsonl"),
+        ]
         with (
             patch.object(YouTube, "_extract", side_effect=lambda *a, **kw: metadata()),
             patch.object(YouTube, "_downloader", side_effect=downloader),
@@ -337,6 +360,8 @@ class SingleVideoTests(unittest.TestCase):
                     "direct",
                     "--language",
                     "vi",
+                    "--log-file",
+                    str(self.path.parent / "cli.jsonl"),
                 ]
             )
         self.assertFalse(self.path.exists())
