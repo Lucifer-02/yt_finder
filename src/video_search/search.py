@@ -276,40 +276,55 @@ class SearchEngine:
     def prepare(self, videos: Sequence[VideoTranscript]) -> None:
         """Build windows only from the supplied immutable video records."""
         snapshot = tuple(videos)
-        if snapshot != self._videos:
-            validate_videos(snapshot)
-            windows = video_windows(
-                snapshot, window=self.window_seconds, stride=self.stride_seconds
-            )
-            self._prepare_windows(windows, from_videos=True)
-            self._videos = snapshot
+        unchanged = snapshot == self._videos
+        # Hashing every window takes seconds on a large corpus, so an unchanged
+        # snapshot already indexed for this kind of mode and model skips it.
+        if (
+            unchanged
+            and self._signature is not None
+            and self._signature[1:] == self._index_kind()
+        ):
+            self._log_reuse()
         else:
-            self._prepare_windows(self.passages, from_videos=True)
+            if unchanged:
+                windows = self.passages
+            else:
+                validate_videos(snapshot)
+                windows = video_windows(
+                    snapshot, window=self.window_seconds, stride=self.stride_seconds
+                )
+            self._prepare_windows(windows)
+            self._videos = snapshot
         self._segments = {v.video_id: v.segments for v in snapshot}
 
     def prepare_windows(self, passages: Sequence[Window]) -> None:
         """Use already frozen windows for evaluation without rebuilding their boundaries."""
-        self._prepare_windows(passages, from_videos=False)
+        self._prepare_windows(passages)
 
-    def _prepare_windows(
-        self, passages: Sequence[Window], *, from_videos: bool
-    ) -> None:
+    def _index_kind(self) -> tuple[bool, str | None]:
+        """What the index depends on besides the windows themselves."""
+        is_dense = self.mode in DENSE_MODES
+        return is_dense, self.model_name if is_dense else None
+
+    def _log_reuse(self) -> None:
+        logger.debug(
+            "Prepared windows reused: windows=%d",
+            len(self.passages),
+            extra={"phase": "prepare_reuse"},
+        )
+
+    def _prepare_windows(self, passages: Sequence[Window]) -> None:
         started = perf_counter()
         self._segments = {}
+        self._videos = None  # prepare() records its snapshot only after success
         # Repeated input records must not duplicate FTS rows or affect ranking scores.
         passages = list({lexical_signature((p,)): p for p in passages}.values())
         version = lexical_signature(passages)
-        is_dense = self.mode in DENSE_MODES
-        signature = (version, is_dense, self.model_name if is_dense else None)
-        if not from_videos:
-            self._videos = None
+        signature = (version, *self._index_kind())
         if signature == self._signature:
-            logger.debug(
-                "Prepared windows reused: windows=%d",
-                len(self.passages),
-                extra={"phase": "prepare_reuse"},
-            )
+            self._log_reuse()
             return
+        self._signature = None  # an interrupted rebuild must not look reusable
         if not passages:
             logger.info(
                 "Corpus has no matching windows", extra={"phase": "prepare_empty"}

@@ -111,6 +111,31 @@ class SearchBoundaryTests(unittest.TestCase):
         result = engine.search("needle", [video("v", 0.0, 0.0, 30.0)])
         self.assertEqual(result[0]["video_id"], "v")
 
+    def test_unchanged_videos_are_not_hashed_again(self):
+        cache = EmbeddingStore(":memory:")
+        self.addCleanup(cache.close)
+        engine = SearchEngine(cache, mode="keyword")
+        videos = [
+            VideoTranscript("v", "title", (TranscriptSegment("needle", 0.0, 5.0),))
+        ]
+        first = engine.search("needle", videos)
+        hashing = patch(
+            "video_search.search.lexical_signature",
+            side_effect=AssertionError("windows hashed again"),
+        )
+        with hashing:
+            self.assertEqual(engine.search("needle", list(videos)), first)
+            # Exact and keyword use the same index, so switching needs no rebuild.
+            engine.mode = "exact"
+            engine.prepare(videos)
+        # Frozen windows replace the index, so the videos have to be rebuilt.
+        engine.prepare_windows([])
+        with hashing, self.assertRaises(AssertionError):
+            engine.prepare(videos)
+        # The failed attempt must not leave anything looking prepared.
+        engine.mode = "keyword"
+        self.assertEqual(engine.search("needle", videos), first)
+
 
 if __name__ == "__main__":
     unittest.main()
