@@ -36,14 +36,7 @@ def video(video_id="v", lines=None) -> VideoTranscript:
     ]
     return VideoTranscript(
         video_id,
-        "c",
-        "channel",
         "title",
-        "",
-        "youtube",
-        "manual",
-        "vi",
-        "",
         tuple(TranscriptSegment(t, float(s), 5.0) for s, t in lines),
     )
 

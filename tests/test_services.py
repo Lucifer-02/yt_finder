@@ -11,6 +11,7 @@ import types
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock, patch
 
 from tests.fakes import fake_model, fake_reranker
@@ -20,11 +21,12 @@ from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.errors import SourceBlocked
 from transcript_collector.events import EventDeliveryError
 from transcript_collector.store import TranscriptStore
-from video_search.config import SearchConfig
+from video_filter.contracts import TranscriptMetadata
 from video_search.models import DEFAULT_RERANKER
 from video_search.search import _raw_logits
 from yt_cli.collector_runtime import collect
 from yt_cli.search_session import SearchSession
+from yt_workflows.search_config import SearchConfig
 
 
 class CollectionRuntimeTests(unittest.TestCase):
@@ -201,7 +203,9 @@ class SearchSessionTests(unittest.TestCase):
             first = session.search("first")
             second = session.search("second")
             self.assertEqual(first[0]["video_id"], "v")
-            self.assertEqual(second[0]["source_mode"], "manual")
+            self.assertEqual(
+                cast(TranscriptMetadata, second[0])["source_mode"], "manual"
+            )
             json.dumps(second)
         self.assertEqual(self.loader.call_count, 1)
         self.assertEqual(

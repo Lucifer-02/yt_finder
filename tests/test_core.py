@@ -19,10 +19,11 @@ from transcript_collector.youtube import (
     YouTube,
     _ExtractLogger,
 )
+from video_filter.contracts import FilteredWindow
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus
 from video_search.documents import Window
-from video_search.filtering import VideoFilter
 from video_search.search import SearchEngine, lexical_scores, search
 from yt_cli.search import main as search_main
 
@@ -232,7 +233,7 @@ class ToolTests(unittest.TestCase):
         self.save("other", [Segment("nấu cơm", 0, 5)])
         with contextlib.closing(Corpus(str(self.db_path))) as corpus:
             windows = corpus.windows()
-            scores = lexical_scores("ho den", windows)
+            scores = lexical_scores("ho den", list[Window](windows))
             by_id = {
                 window["video_id"]: score for window, score in zip(windows, scores)
             }
@@ -263,7 +264,7 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(model.encode.call_count, 3)
 
     def test_partial_embedding_progress_is_cached(self):
-        passages: list[Window] = [
+        passages: list[FilteredWindow] = [
             {
                 "video_id": str(i),
                 "channel_id": "UCtest",

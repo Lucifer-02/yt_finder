@@ -13,11 +13,11 @@ import numpy as np
 
 from tests.fakes import FakeTokenizer, fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
+from video_filter.contracts import FilteredWindow
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter
 from video_search.cache import LEXICAL_ROWS, EmbeddingStore, clean_description
-from video_search.config import SearchConfig
-from video_search.corpus import Corpus, Window
 from video_search.documents import TranscriptSegment, VideoTranscript
-from video_search.filtering import VideoFilter
 from video_search.lexical import folded_tokens
 from video_search.models import (
     DEFAULT_RERANKER,
@@ -35,9 +35,10 @@ from yt_workflows.evaluation import (
     validate_evidence,
     validate_output_paths,
 )
+from yt_workflows.search_config import SearchConfig
 
 
-def window(text, video="v", start=0, title="", description="") -> Window:
+def window(text, video="v", start=0, title="", description="") -> FilteredWindow:
     return {
         "video_id": video,
         "channel_id": "c",
@@ -160,7 +161,7 @@ class SearchTests(unittest.TestCase):
                     self.assertEqual(engine.search("initial", videos * 2), expected)
                     docs = [window("initial"), window("initial", "other")]
                     expected = engine.search_windows("initial", docs)
-                    duplicate: Window = {**docs[0]}
+                    duplicate: FilteredWindow = {**docs[0]}
                     duplicated = [docs[0], docs[1], duplicate]
                     self.assertEqual(
                         engine.search_windows("initial", duplicated), expected
@@ -677,7 +678,7 @@ class SearchTests(unittest.TestCase):
         )
         self.assertEqual(cleaned, "Tóm tắt cơ chế kháng insulin và nhịn ăn gián đoạn.")
 
-        docs: list[Window] = [
+        docs: list[FilteredWindow] = [
             {
                 **window("đoạn mở đầu không nhắc từ khóa", "with_desc", title="Bài 1"),
                 "description": "Hướng dẫn chi tiết về kháng insulin\nhttps://example.com",
@@ -732,14 +733,8 @@ class SearchTests(unittest.TestCase):
     def test_timestamp_refinement_and_configurable_window_size(self):
         video = VideoTranscript(
             video_id="vid-refine",
-            channel_id="c",
-            channel_title="channel",
             title="Chủ đề sức khỏe",
             description="",
-            transcript_source="youtube",
-            source_mode="manual",
-            language="vi",
-            transcript_config="",
             segments=(
                 TranscriptSegment("chào mừng các bạn quay lại kênh", 0.0, 10.0),
                 TranscriptSegment("hôm nay trời rất đẹp và mát mẻ", 12.0, 10.0),

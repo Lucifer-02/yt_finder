@@ -102,8 +102,8 @@ kênh và transcript trước khi chọn một transcript cho mỗi video:
 
 ```python
 from contextlib import closing
-from video_search.corpus import Corpus
-from video_search.filtering import VideoFilter
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter
 
 with closing(Corpus("data/index.sqlite3")) as corpus:
     videos = VideoFilter(corpus).select_where(

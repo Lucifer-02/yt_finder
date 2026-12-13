@@ -4,6 +4,7 @@ import os
 import sqlite3
 import unicodedata
 import unittest
+from typing import cast
 from unittest.mock import Mock, call, patch
 
 from video_search.search import SearchEngine, SearchResult
@@ -12,7 +13,7 @@ from yt_cli.search import parser
 
 
 def result() -> SearchResult:
-    return {
+    item = {
         "video_id": "video",
         "channel_id": "channel",
         "channel_title": "Kênh",
@@ -29,6 +30,8 @@ def result() -> SearchResult:
         "score": 0.01,
         "similarity": 0.5,
     }
+    # Collector fields arrive as extra keys from the video filter.
+    return cast(SearchResult, item)
 
 
 class InteractiveTests(unittest.TestCase):

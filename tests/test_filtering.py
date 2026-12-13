@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 
 from tests.fakes import fake_model
 from tests.sqlite_fixture import SQLiteFixture
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter, VideoFilters
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus
-from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_cli.search import main as search_main
 
@@ -54,7 +54,7 @@ class FilteringTests(unittest.TestCase):
         )
         self.assertEqual([v.video_id for v in selected], ["a"])
         self.assertEqual(selected[0].description, "description a")
-        self.assertEqual(selected[0].source_mode, "manual")
+        self.assertEqual(dict(selected[0].metadata)["source_mode"], "manual")
         self.assertEqual(selected[0].segments[0].start, 120)
         for ids in ((), ("missing",), ("inventory",)):
             self.assertEqual(self.selector.select(VideoFilters(video_ids=ids)), [])
@@ -64,9 +64,11 @@ class FilteringTests(unittest.TestCase):
             ["b"],
         )
         self.assertEqual(
-            self.selector.select(VideoFilters(video_ids=("a",), language="en"))[
-                0
-            ].language,
+            dict(
+                self.selector.select(VideoFilters(video_ids=("a",), language="en"))[
+                    0
+                ].metadata
+            )["language"],
             "en-US",
         )
         self.assertEqual(

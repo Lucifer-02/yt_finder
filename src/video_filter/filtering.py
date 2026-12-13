@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from .documents import TranscriptSegment, VideoTranscript
+from video_search.documents import TranscriptSegment, VideoTranscript
+
 from .predicate import CompiledPredicate, SQLScalar, compile_where
 
 if TYPE_CHECKING:
@@ -197,15 +198,18 @@ class VideoFilter:
                     result.append(
                         VideoTranscript(
                             video_id=video_id,
-                            channel_id=version_row["channel_id"],
-                            channel_title=version_row["channel_title"],
                             title=version_row["title"],
                             description=version_row["description"],
-                            transcript_source=version_row["source"],
-                            language=version_row["language"],
-                            source_mode=version_row["source_mode"],
-                            transcript_config=version_row["config"],
                             segments=segments,
+                            # Field names follow contracts.TranscriptMetadata.
+                            metadata=(
+                                ("channel_id", version_row["channel_id"]),
+                                ("channel_title", version_row["channel_title"]),
+                                ("transcript_source", version_row["source"]),
+                                ("source_mode", version_row["source_mode"]),
+                                ("language", version_row["language"]),
+                                ("transcript_config", version_row["config"]),
+                            ),
                         )
                     )
                     seen.add(video_id)

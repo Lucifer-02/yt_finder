@@ -18,8 +18,9 @@ from typing import Any
 
 import numpy as np
 
+from video_filter.contracts import FilteredWindow
+from video_filter.corpus import Corpus, validate_filters
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus, Window, validate_filters
 from video_search.models import (
     DEFAULT_RERANKER_KEY,
     MODELS,
@@ -160,7 +161,9 @@ def metrics(rows, predictions, top=5):
     }
 
 
-def select_windows(windows: list[Window], rows, limit: int) -> list[Window]:
+def select_windows(
+    windows: list[FilteredWindow], rows, limit: int
+) -> list[FilteredWindow]:
     """Include gold moments and deterministic distractors, independently of models."""
     if limit == 0 or len(windows) <= limit:
         return windows
@@ -201,7 +204,7 @@ def validate_output_paths(read_paths, write_paths):
 
 def validate_evidence(rows, windows):
     """Reject stale reference excerpts; overlap windows may repeat parts of the text."""
-    grouped: dict[tuple[str, str, str, str], list[Window]] = {}
+    grouped: dict[tuple[str, str, str, str], list[FilteredWindow]] = {}
     for w in windows:
         key = (w["video_id"], w["transcript_source"], w["language"], w["source_mode"])
         grouped.setdefault(key, []).append(w)
@@ -225,7 +228,7 @@ def validate_evidence(rows, windows):
 
 
 class FixedCorpus(Corpus):
-    def __init__(self, path: str, passages: list[Window]):
+    def __init__(self, path: str, passages: list[FilteredWindow]):
         if any(
             p.get("transcript_source") not in {"youtube", "generate"} for p in passages
         ):
@@ -250,7 +253,7 @@ class FixedCorpus(Corpus):
 
     def windows(
         self, channel_id=None, source="auto", language="vi", source_mode=None
-    ) -> list[Window]:
+    ) -> list[FilteredWindow]:
         return self.passages
 
     def revision(self) -> int:

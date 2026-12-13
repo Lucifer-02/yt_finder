@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 LEXICAL_WINDOWS = f"lexical_windows_v{LEXICAL_VERSION}"
 LEXICAL_ROWS = f"lexical_rows_v{LEXICAL_VERSION}"
 LEXICAL_STATE = f"lexical-v{LEXICAL_VERSION}"
-# Tables owned by a transcript database; a vector cache must never share a file with them.
-TRANSCRIPT_TABLES = frozenset({"channels", "videos", "transcripts", "transcript_parts"})
+# Present in every search cache; any other non-empty database is someone else's file.
+CACHE_MARKER_TABLE = "embedding_vectors"
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 _HASHTAG_LINE_RE = re.compile(r"^(?:#\S+\s*)+$")
 _DECORATION_LINE_RE = re.compile(r"^[\W_]+$")
@@ -53,8 +53,8 @@ def lexical_signature(passages) -> str:
     return signature.hexdigest()
 
 
-def _reject_transcript_database(db_path: Path) -> None:
-    """Refuse a transcript database before any read-write open can touch it."""
+def _reject_foreign_database(db_path: Path) -> None:
+    """Refuse another application's database before a read-write open touches it."""
     try:
         with contextlib.closing(
             sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=60)
@@ -67,10 +67,10 @@ def _reject_transcript_database(db_path: Path) -> None:
             }
     except sqlite3.Error:
         return  # Not readable as SQLite; the read-write open reports the real error.
-    if names & TRANSCRIPT_TABLES:
+    if names and CACHE_MARKER_TABLE not in names:
         raise ValueError(
-            "The vector cache points at a transcript database; "
-            "choose a separate cache file."
+            "The vector cache points at an existing database that is not a search "
+            "cache (for example a transcript database); choose a separate cache file."
         )
 
 
@@ -80,7 +80,7 @@ class EmbeddingStore:
         if path != ":memory:":
             db_path.parent.mkdir(parents=True, exist_ok=True)
             if db_path.exists():
-                _reject_transcript_database(db_path)
+                _reject_foreign_database(db_path)
         self.db = sqlite3.connect(
             ":memory:" if path == ":memory:" else str(db_path), timeout=60
         )

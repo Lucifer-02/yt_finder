@@ -13,12 +13,15 @@ Whisper/GPU khi chạy `uv run --locked`. `uv sync --all-extras` cài đầy đ�
 | Thành phần | Trách nhiệm |
 | --- | --- |
 | `src/transcript_collector` | yt-dlp, engine, pipeline collect và SQLite transcript |
-| `src/video_search` | đọc corpus, lọc video, chia cửa sổ, mô hình/xếp hạng và search cache |
+| `src/video_filter` | đọc SQLite của collector (chỉ đọc), lọc video, xuất dữ liệu theo hợp đồng của search |
+| `src/video_search` | hợp đồng đầu vào, chia cửa sổ, mô hình/xếp hạng và search cache |
 | `src/yt_cli` | parser, terminal, interactive, launcher và adapter điều phối |
 | `src/yt_web` | HTTP/UI local, queue/state, gateway và worker adapter |
 | `src/yt_workflows` | đánh giá đồng bộ và helper ứng dụng |
 
-Hai core không import nhau hoặc ứng dụng; không có `service.py`, CLI, worker
+Ba package thư viện không import ứng dụng. Collector không import hai package kia;
+search không import filter hay collector; filter chỉ import hợp đồng
+`video_search.documents`. Không package nào có `service.py`, CLI, worker
 transport, `print/input/SystemExit`, hoặc tự thay `os.environ`. Collector không gọi
 embedding; search không gọi yt-dlp/Whisper, dù mọi dependency được cài cùng nơi.
 Workflows không import UI, không argparse/print/exit hoặc đổi môi trường tiến trình.
@@ -157,9 +160,19 @@ transcript_parts(video_id, language, source, source_mode, position, start, durat
 ## Lọc video và search
 
 `VideoFilter.select(VideoFilters(...))` đọc snapshot SQLite, chọn một transcript có
-nội dung cho mỗi video, trả `list[documents.VideoTranscript]`. Video/segment là
-bất biến, mang metadata, cấu hình transcript và thời gian. Bộ lọc không tải model,
-chia cửa sổ hoặc ghi search cache.
+nội dung cho mỗi video, trả `list[video_search.documents.VideoTranscript]`.
+Video/segment là bất biến. Bộ lọc không tải model, chia cửa sổ hoặc ghi search cache.
+
+**Hợp đồng đầu vào của search** do `video_search.documents` định nghĩa:
+`VideoTranscript(video_id, title, segments, description="", metadata=())` với
+`TranscriptSegment(text, start, duration)`. Search không biết dữ liệu đến từ đâu.
+`metadata` là các cặp (tên, giá trị) được chép nguyên vào cửa sổ và kết quả, không
+tham gia xếp hạng. `video_filter.contracts.TranscriptMetadata` liệt kê các field
+collector mà filter gửi qua (`channel_id`, `channel_title`, `transcript_source`,
+`source_mode`, `language`, `transcript_config`), nên JSON kết quả vẫn phẳng như cũ.
+Link kết quả hiện vẫn được search dựng theo dạng YouTube từ `video_id`.
+Cấu hình chung của filter và search nằm ở `yt_workflows.search_config.SearchConfig`.
+Search cache chỉ mở file mới, rỗng hoặc đã là cache (có bảng `embedding_vectors`).
 
 - Bộ lọc: kênh (ID/tên chính xác/URL canonical), ID video, ngôn ngữ, nguồn, mode.
   `video_ids=None` chọn tất cả; tuple/list rỗng chọn không video nào. Các ID OR với
@@ -173,13 +186,13 @@ chia cửa sổ hoặc ghi search cache.
 `SearchEngine(cache,...).search(query,videos,...)` chỉ tìm trên dữ liệu được truyền
 vào, không giữ Corpus/kết nối transcript hoặc điều kiện lọc. Có thể đóng Corpus rồi
 tìm trên snapshot; danh sách rỗng trả rỗng. `Corpus.windows` còn là adapter snapshot
-cho workflows cũ, gọi bộ lọc và hàm chia cửa sổ thuần trong `documents`.
+cho workflows cũ, gọi bộ lọc và hàm chia cửa sổ thuần trong `video_search.documents`.
 
 ```python
 from contextlib import closing
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus
-from video_search.filtering import VideoFilter, VideoFilters
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 
 with closing(Corpus("data/index.sqlite3")) as corpus:

@@ -12,7 +12,6 @@ import numpy as np
 from tests.fakes import fake_model
 from tests.test_search import window
 from video_search.cache import LEXICAL_STATE, EmbeddingStore
-from video_search.config import SearchConfig
 from video_search.documents import (
     TranscriptSegment,
     VideoTranscript,
@@ -22,19 +21,14 @@ from video_search.search import (
     SearchEngine,
     description_prior,
 )
+from yt_workflows.search_config import SearchConfig
 
 
 def video(segments, description=""):
     return VideoTranscript(
         video_id="vid",
-        channel_id="c",
-        channel_title="channel",
         title="title",
         description=description,
-        transcript_source="youtube",
-        source_mode="manual",
-        language="vi",
-        transcript_config="",
         segments=tuple(segments),
     )
 

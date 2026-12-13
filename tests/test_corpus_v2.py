@@ -7,14 +7,16 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock, patch
 
 from tests.fakes import fake_model
 from transcript_collector.contracts import Channel, Segment, Video
 from transcript_collector.store import TranscriptStore
+from video_filter.contracts import FilteredWindow
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter, VideoFilters
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus
-from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 from yt_workflows.evaluation import FixedCorpus, known_match, validate_evidence
 
@@ -124,10 +126,14 @@ class CorpusV2Tests(unittest.TestCase):
             engine = SearchEngine(cache)
             selector = VideoFilter(self.corpus)
             videos = selector.select(VideoFilters(source_mode="manual"))
-            self.assertEqual(engine.search("query", videos)[0]["source_mode"], "manual")
+            self.assertEqual(
+                cast(FilteredWindow, engine.search("query", videos)[0])["source_mode"],
+                "manual",
+            )
             videos = selector.select(VideoFilters(source_mode="translated"))
             self.assertEqual(
-                engine.search("query", videos)[0]["source_mode"], "translated"
+                cast(FilteredWindow, engine.search("query", videos)[0])["source_mode"],
+                "translated",
             )
         # One document encode, two queries and one focus-span encode (cached afterwards).
         self.assertEqual(model.encode.call_count, 4)

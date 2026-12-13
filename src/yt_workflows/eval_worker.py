@@ -63,7 +63,7 @@ def main():
         if request.offline:
             os.environ["HF_HUB_OFFLINE"] = "1"
         handler = ProtocolLogs()
-        for namespace in ("yt_workflows", "video_search"):
+        for namespace in ("yt_workflows", "video_search", "video_filter"):
             logger = logging.getLogger(namespace)
             logger.addHandler(handler)
             logger.setLevel(logging.DEBUG)

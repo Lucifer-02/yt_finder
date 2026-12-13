@@ -5,7 +5,6 @@ import os
 import sqlite3
 import sys
 
-from video_search.config import DATA_DIR, SearchConfig
 from video_search.models import (
     DEFAULT_RERANKER_KEY,
     MODELS,
@@ -13,6 +12,7 @@ from video_search.models import (
     resolve_reranker,
 )
 from video_search.search import result_moments
+from yt_workflows.search_config import DATA_DIR, SearchConfig
 
 from .arguments import positive
 from .interactive import display_text, run_interactive, timestamp

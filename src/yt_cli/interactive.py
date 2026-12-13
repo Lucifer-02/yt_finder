@@ -10,8 +10,9 @@ import sys
 import textwrap
 import unicodedata
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 
+from video_filter.contracts import TranscriptMetadata
 from video_search.models import DEFAULT_RERANKER_KEY
 from video_search.search import SearchResult, result_moments
 
@@ -170,12 +171,13 @@ class InteractiveUI:
         print()
         self.divider(f"Kết quả {rank}" if preview else f"Kết quả {rank} · đầy đủ")
         self.paragraph(f"{rank}. {result['title']}", style="1")
+        source = cast(TranscriptMetadata, result)
         metadata = (
-            f"{result['channel_title']} · {result['language']} · "
-            f"{result['transcript_source']}/{result['source_mode']}"
+            f"{source['channel_title']} · {source['language']} · "
+            f"{source['transcript_source']}/{source['source_mode']}"
             + (
-                f" · {result['transcript_config']}"
-                if result["transcript_config"]
+                f" · {source['transcript_config']}"
+                if source["transcript_config"]
                 else ""
             )
         )

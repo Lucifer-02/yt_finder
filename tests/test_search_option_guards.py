@@ -13,12 +13,12 @@ from fastapi.testclient import TestClient
 
 from tests.sqlite_fixture import SQLiteFixture
 from video_search.cache import EmbeddingStore
-from video_search.config import SearchConfig
 from video_search.models import DEFAULT_RERANKER, RERANKERS
 from video_search.search import search
 from yt_cli.search_session import SearchSession
 from yt_web.config import WebConfig
 from yt_web.http import create_http_app
+from yt_workflows.search_config import SearchConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = {"X-YT-Request": "1"}

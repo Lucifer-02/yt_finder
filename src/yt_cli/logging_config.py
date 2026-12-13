@@ -27,7 +27,13 @@ from yt_workflows.logfiles import (
     redact as redact,
 )
 
-NAMESPACES = ("yt_cli", "yt_workflows", "transcript_collector", "video_search")
+NAMESPACES = (
+    "yt_cli",
+    "yt_workflows",
+    "transcript_collector",
+    "video_search",
+    "video_filter",
+)
 
 
 class RunContext(logging.Filter):

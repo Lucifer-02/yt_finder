@@ -5,13 +5,13 @@ from contextlib import ExitStack
 from time import perf_counter
 from types import TracebackType
 
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter
 from video_search.cache import EmbeddingStore
-from video_search.config import SearchConfig
-from video_search.corpus import Corpus
 from video_search.events import ProgressHandler
-from video_search.filtering import VideoFilter
 from video_search.models import MODELS
 from video_search.search import SearchEngine, SearchResult
+from yt_workflows.search_config import SearchConfig
 
 logger = logging.getLogger(__name__)
 

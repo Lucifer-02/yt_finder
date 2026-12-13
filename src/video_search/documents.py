@@ -1,9 +1,14 @@
-"""Immutable selected videos and pure transcript windowing, with no database access."""
+"""The input contract of search, and pure transcript windowing.
+
+Search knows nothing about where videos come from: whoever selects them builds these
+objects. Anything else it wants shown with a result goes into ``metadata``, which is
+copied to every window and result but never interpreted.
+"""
 
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NotRequired, TypedDict
+from typing import NotRequired, TypedDict, cast
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,27 +21,19 @@ class TranscriptSegment:
 @dataclass(frozen=True, slots=True)
 class VideoTranscript:
     video_id: str
-    channel_id: str
-    channel_title: str
     title: str
-    description: str
-    transcript_source: str
-    source_mode: str
-    language: str
-    transcript_config: str
     segments: tuple[TranscriptSegment, ...]
+    description: str = ""
+    # Opaque (name, value) pairs passed through to windows and results.
+    metadata: tuple[tuple[str, str], ...] = ()
 
 
 class Window(TypedDict):
+    """One searchable span. Metadata names are also present as extra keys."""
+
     video_id: str
-    channel_id: str
-    channel_title: str
     title: str
     description: NotRequired[str]
-    transcript_source: str
-    source_mode: str
-    language: str
-    transcript_config: str
     start: float
     end: float
     text: str
@@ -75,22 +72,16 @@ def windows_for_video(
             if following.start >= anchor + window:
                 break
             group.append(following)
-        result.append(
-            {
-                "video_id": video.video_id,
-                "channel_id": video.channel_id,
-                "channel_title": video.channel_title,
-                "title": video.title,
-                "description": video.description,
-                "transcript_source": video.transcript_source,
-                "source_mode": video.source_mode,
-                "language": video.language,
-                "transcript_config": video.transcript_config,
-                "start": anchor,
-                "end": max(s.start + s.duration for s in group),
-                "text": " ".join(s.text.strip() for s in group),
-            }
-        )
+        item = {
+            **dict(video.metadata),
+            "video_id": video.video_id,
+            "title": video.title,
+            "description": video.description,
+            "start": anchor,
+            "end": max(s.start + s.duration for s in group),
+            "text": " ".join(s.text.strip() for s in group),
+        }
+        result.append(cast(Window, item))
     return result
 
 

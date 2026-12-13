@@ -37,7 +37,7 @@ build-backend = "uv_build"
 default-groups = ["dev", "whisper", "gpu"]
 
 [tool.uv.build-backend]
-module-name = ["transcript_collector", "video_search", "yt_cli", "yt_web", "yt_workflows"]
+module-name = ["transcript_collector", "video_search", "video_filter", "yt_cli", "yt_web", "yt_workflows"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "SIM"]

@@ -125,14 +125,8 @@ class MultipleMomentTests(unittest.TestCase):
     ):
         video = VideoTranscript(
             video_id="a",
-            channel_id="c",
-            channel_title="channel",
             title="title",
             description="",
-            language="vi",
-            transcript_source="youtube",
-            source_mode="manual",
-            transcript_config="",
             segments=tuple(
                 TranscriptSegment("needle", start, 5) for start in (0, 120, 600, 900)
             ),

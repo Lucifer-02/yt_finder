@@ -299,7 +299,7 @@ class WebApplicationTests(unittest.TestCase):
 
 class DependencyBoundaryTests(unittest.TestCase):
     def test_business_libraries_have_no_application_service_modules(self):
-        for name in ("transcript_collector", "video_search"):
+        for name in ("transcript_collector", "video_search", "video_filter"):
             package = ROOT / "src" / name
             self.assertTrue((package / "__init__.py").is_file())
             self.assertFalse((package / "service.py").exists())
@@ -308,10 +308,20 @@ class DependencyBoundaryTests(unittest.TestCase):
         for name, forbidden in (
             (
                 "transcript_collector",
-                {"yt_cli", "yt_web", "yt_workflows", "video_search"},
+                {"yt_cli", "yt_web", "yt_workflows", "video_search", "video_filter"},
             ),
             (
                 "video_search",
+                {
+                    "yt_cli",
+                    "yt_web",
+                    "yt_workflows",
+                    "transcript_collector",
+                    "video_filter",
+                },
+            ),
+            (
+                "video_filter",
                 {"yt_cli", "yt_web", "yt_workflows", "transcript_collector"},
             ),
         ):
@@ -346,8 +356,13 @@ class DependencyBoundaryTests(unittest.TestCase):
                 if isinstance(node, ast.ImportFrom) and node.module:
                     self.assertNotIn(
                         node.module.split(".")[0],
-                        {"transcript_collector", "video_search", "yt_cli"}
+                        {
+                            "transcript_collector",
+                            "video_search",
+                            "video_filter",
+                            "yt_cli",
+                        }
                         if "yt_web" in path.parts
-                        else {"transcript_collector", "video_search"},
+                        else {"transcript_collector", "video_search", "video_filter"},
                         str(path),
                     )

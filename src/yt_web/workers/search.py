@@ -9,7 +9,7 @@ def main() -> None:
     protocol = Protocol()
     session = None
     try:
-        from video_search.config import SearchConfig
+        from yt_workflows.search_config import SearchConfig
 
         from .search_session import SearchSession
 

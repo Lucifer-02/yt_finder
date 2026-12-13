@@ -11,8 +11,8 @@ from unittest.mock import Mock, patch
 
 from tests.fakes import fake_model, fake_reranker
 from tests.sqlite_fixture import SQLiteFixture
-from video_search.config import SearchConfig
 from yt_cli.search_session import SearchSession
+from yt_workflows.search_config import SearchConfig
 
 
 class SearchLoggingTests(unittest.TestCase):

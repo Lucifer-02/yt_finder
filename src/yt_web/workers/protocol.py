@@ -55,6 +55,7 @@ class Protocol:
         for name in (
             "transcript_collector",
             "video_search",
+            "video_filter",
             "yt_workflows",
             "yt_web.workers",
         ):

@@ -10,9 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.sqlite_fixture import SQLiteFixture
+from video_filter.corpus import Corpus
+from video_filter.filtering import VideoFilter, VideoFilters
 from video_search.cache import EmbeddingStore
-from video_search.corpus import Corpus
-from video_search.filtering import VideoFilter, VideoFilters
 from video_search.search import SearchEngine
 
 
@@ -186,10 +186,10 @@ class MetadataPredicateTests(unittest.TestCase):
     ):
         selected = self.select("1 = 1")
         self.assertEqual([video.video_id for video in selected], ["a", "b", "d", "e"])
-        self.assertEqual(selected[0].language, "en-US")
-        self.assertEqual(selected[0].source_mode, "manual")
-        self.assertEqual(selected[2].source_mode, "auto_generated")
-        self.assertEqual(selected[3].source_mode, "other-engine")
+        self.assertEqual(dict(selected[0].metadata)["language"], "en-US")
+        self.assertEqual(dict(selected[0].metadata)["source_mode"], "manual")
+        self.assertEqual(dict(selected[2].metadata)["source_mode"], "auto_generated")
+        self.assertEqual(dict(selected[3].metadata)["source_mode"], "other-engine")
         self.assertEqual(self.ids("1 = 0"), [])
 
     def test_candidate_predicate_runs_before_transcript_priority_and_keeps_all_segments(
@@ -199,7 +199,7 @@ class MetadataPredicateTests(unittest.TestCase):
             "video_id = ? AND language = ? AND source_mode = ?", ("a", "vi", "manual")
         )
         self.assertEqual(len(selected), 1)
-        self.assertEqual(selected[0].language, "vi")
+        self.assertEqual(dict(selected[0].metadata)["language"], "vi")
         self.assertEqual([segment.start for segment in selected[0].segments], [10, 130])
         selected = self.select("video_id = 'a' AND source_mode = 'auto_generated'")
         self.assertEqual(selected[0].segments[0].text, "a automatic")
@@ -208,19 +208,19 @@ class MetadataPredicateTests(unittest.TestCase):
     def test_generated_engines_are_not_implicitly_limited_to_whisper(self):
         selected = self.select("source = ?", ("generate",))
         self.assertEqual([video.video_id for video in selected], ["a", "e"])
-        self.assertEqual(selected[0].source_mode, "custom-engine")
-        self.assertEqual(selected[0].language, "en")
+        self.assertEqual(dict(selected[0].metadata)["source_mode"], "custom-engine")
+        self.assertEqual(dict(selected[0].metadata)["language"], "en")
         selected = self.select("video_id='a' AND source='generate' AND language='vi'")
-        self.assertEqual(selected[0].source_mode, "whisper")
-        self.assertEqual(selected[0].transcript_config, "medium")
+        self.assertEqual(dict(selected[0].metadata)["source_mode"], "whisper")
+        self.assertEqual(dict(selected[0].metadata)["transcript_config"], "medium")
 
     def test_and_or_precedence_parentheses_and_not_select_candidate_rows(self):
         ungrouped = self.select("video_id='a' OR video_id='b' AND language='en'")
         self.assertEqual([video.video_id for video in ungrouped], ["a", "b"])
-        self.assertEqual(ungrouped[0].language, "en-US")
+        self.assertEqual(dict(ungrouped[0].metadata)["language"], "en-US")
         grouped = self.select("(video_id='a' OR video_id='b') AND language='vi'")
         self.assertEqual([video.video_id for video in grouped], ["a"])
-        self.assertEqual(grouped[0].language, "vi")
+        self.assertEqual(dict(grouped[0].metadata)["language"], "vi")
         self.assertEqual(self.ids("NOT (channel_id='c1' OR language='en')"), ["e"])
         self.assertEqual(
             self.ids(
@@ -371,10 +371,15 @@ class MetadataPredicateTests(unittest.TestCase):
         self.assertEqual(self.ids(where, ("b",)), ["b"])
         self.assertEqual(self.ids(where, ("a",)), ["a"])
         legacy = self.selector.select(VideoFilters(video_ids=("a",)))
-        self.assertEqual(legacy[0].language, "vi")
-        self.assertEqual(self.select(where, ("a",))[0].language, "en-US")
+        self.assertEqual(dict(legacy[0].metadata)["language"], "vi")
         self.assertEqual(
-            self.selector.select(VideoFilters(video_ids=("a",)))[0].language, "vi"
+            dict(self.select(where, ("a",))[0].metadata)["language"], "en-US"
+        )
+        self.assertEqual(
+            dict(self.selector.select(VideoFilters(video_ids=("a",)))[0].metadata)[
+                "language"
+            ],
+            "vi",
         )
         self.assertEqual(self.ids("video_id = ? AND language = ?", ("a", "fr")), [])
         self.assertEqual(self.ids(where, ("a",)), ["a"])
@@ -404,7 +409,7 @@ class MetadataPredicateTests(unittest.TestCase):
         selected = self.select("video_id='a' AND language='vi' AND source='youtube'")
         self.assertEqual(len(selected), 1)
         with self.assertRaises(FrozenInstanceError):
-            setattr(selected[0], "language", "changed")
+            setattr(selected[0], "metadata", ())
         with self.assertRaises(FrozenInstanceError):
             setattr(selected[0].segments[0], "text", "changed")
         self.corpus.close()

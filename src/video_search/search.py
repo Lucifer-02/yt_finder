@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 import numpy as np
 
 from .cache import EmbeddingStore, clean_description, lexical_signature
-from .config import SearchConfig
+from .config import use_rerank, validate_reranking
 from .documents import (
     TranscriptSegment,
     VideoTranscript,
@@ -938,16 +938,14 @@ def search(
     stride_seconds: float = 30.0,
 ) -> list[SearchResult]:
     """One-shot ranking of selected videos; no transcript database is accessed."""
-    config = SearchConfig(
-        mode=mode, rerank=rerank, reranker=reranker_name or DEFAULT_RERANKER
-    )
-    config.validate_reranking()
+    reranker = reranker_name or DEFAULT_RERANKER
+    validate_reranking(mode, rerank, reranker)
     engine = SearchEngine(
         cache,
         model_name=model_name,
         batch_size=batch_size,
         device=device,
-        reranker_name=config.resolved_reranker,
+        reranker_name=resolve_reranker(reranker) if use_rerank(mode, rerank) else None,
         mode=mode,
         window_seconds=window_seconds,
         stride_seconds=stride_seconds,

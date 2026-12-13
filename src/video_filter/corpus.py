@@ -4,8 +4,11 @@ import logging
 import sqlite3
 from pathlib import Path
 from time import perf_counter
+from typing import cast
 
-from .documents import Window, video_windows
+from video_search.documents import video_windows
+
+from .contracts import FilteredWindow
 from .filtering import VideoFilter, VideoFilters
 from .filtering import validate_filters as validate_filters
 
@@ -91,9 +94,9 @@ class Corpus:
         source: str = "auto",
         language: str = "vi",
         source_mode: str | None = None,
-    ) -> list[Window]:
+    ) -> list[FilteredWindow]:
         """Compatibility adapter for window snapshots; selection lives in VideoFilter."""
-        return video_windows(
+        windows = video_windows(
             VideoFilter(self).select(
                 VideoFilters(
                     channel=channel_id,
@@ -103,6 +106,7 @@ class Corpus:
                 )
             )
         )
+        return cast("list[FilteredWindow]", windows)
 
     def close(self) -> None:
         self.db.close()
