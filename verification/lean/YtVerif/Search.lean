@@ -15,9 +15,12 @@ structure Video (μ : Type) where
   segs : List Seg
   extra : μ
 
-/-- What search needs from whoever builds its input (not checked by the Python code). -/
+/-- One id means one record; exact repeats are harmless. -/
+def Consistent {μ} (vs : List (Video μ)) : Prop := ∀ a ∈ vs, ∀ b ∈ vs, a.id = b.id → a = b
+
+/-- What search needs from whoever builds its input (`documents.validate_videos`). -/
 structure Valid {μ} (vs : List (Video μ)) : Prop where
-  ids : (vs.map (·.id)).Nodup
+  ids : Consistent vs
   sorted : ∀ v ∈ vs, v.segs.Pairwise (fun p q => p.start ≤ q.start)
   nonneg : ∀ v ∈ vs, ∀ s ∈ v.segs, 0 ≤ s.start
 
@@ -95,27 +98,10 @@ private theorem origin {μ} {w s : Int} {L M : Nat} (hM : 1 ≤ M) {rank : Ranke
   obtain ⟨v, hv, rfl⟩ := List.mem_map.1 hp
   exact ⟨v, hv, (windowsOf_video hcp).symm.trans hvid, hcp⟩
 
-private theorem same_video {μ} {vs : List (Video μ)} (h : (vs.map (·.id)).Nodup)
-    {a b : Video μ} (ha : a ∈ vs) (hb : b ∈ vs) (hid : a.id = b.id) : a = b := by
-  induction vs with
-  | nil => simp at ha
-  | cons x xs ih =>
-    rw [List.map_cons, List.nodup_cons] at h
-    have head : ∀ y ∈ xs, y.id ≠ x.id := fun y hy he => h.1 (List.mem_map.2 ⟨y, hy, he⟩)
-    cases List.mem_cons.1 ha with
-    | inl hax =>
-      cases List.mem_cons.1 hb with
-      | inl hbx => rw [hax, hbx]
-      | inr hbs => exact absurd (hid.symm.trans (congrArg Video.id hax)) (head b hbs)
-    | inr has =>
-      cases List.mem_cons.1 hb with
-      | inl hbx => exact absurd (hid.trans (congrArg Video.id hbx)) (head a has)
-      | inr hbs => exact ih h.2 has hbs
-
-/-- With unique ids, a result carries the metadata of exactly the video whose windows
+/-- With consistent ids, a result carries the metadata of exactly the video whose windows
 produced all of its moments. -/
 theorem attribution {μ} {w s : Int} {L M : Nat} (hM : 1 ≤ M) {rank : Ranker}
-    (hr : Sound rank) {vs : List (Video μ)} (ids : (vs.map (·.id)).Nodup) :
+    (hr : Sound rank) {vs : List (Video μ)} (ids : Consistent vs) :
     ∀ r ∈ search w s L M rank vs, ∃ v ∈ vs, v.id = r.video ∧ v.extra = r.extra
       ∧ ∀ m ∈ r.moments, m ∈ windowsOf w s (v.id, v.segs) := by
   intro r hrm
@@ -125,7 +111,7 @@ theorem attribution {μ} {w s : Int} {L M : Nat} (hM : 1 ≤ M) {rank : Ranker}
   have hid : v.id = e.1 := by simpa using List.find?_some hf
   refine ⟨v, hv, hid, rfl, fun m hm => ?_⟩
   obtain ⟨v', hv', hid', hw⟩ := (origin hM hr vs e he).2 m hm
-  rw [same_video ids hv hv' (hid.trans hid'.symm)]
+  rw [ids v hv v' hv' (hid.trans hid'.symm)]
   exact hw
 
 /-- Every selected group becomes a result: the metadata lookup cannot fail. -/
@@ -186,7 +172,24 @@ theorem filter_meets_contract {μ} (info : Selection.Version → μ)
     (nonneg : ∀ v ∈ vs, ∀ s ∈ v.segs, 0 ≤ s.start) : Valid (ofVersions info vs) := by
   have sound := Selection.go_sound [] vs
   refine ⟨?_, ?_, ?_⟩
-  · simpa [ofVersions, Selection.select, Function.comp_def] using Selection.go_nodup [] vs
+  · have nodup : ((ofVersions info vs).map (·.id)).Nodup := by
+      simpa [ofVersions, Selection.select, Function.comp_def] using Selection.go_nodup [] vs
+    generalize ofVersions info vs = l at nodup
+    intro a ha b hb hid
+    induction l with
+    | nil => simp at ha
+    | cons x xs ih =>
+      rw [List.map_cons, List.nodup_cons] at nodup
+      have head : ∀ y ∈ xs, y.id ≠ x.id := fun y hy he => nodup.1 (List.mem_map.2 ⟨y, hy, he⟩)
+      cases List.mem_cons.1 ha with
+      | inl hax =>
+        cases List.mem_cons.1 hb with
+        | inl hbx => rw [hax, hbx]
+        | inr hbs => exact absurd (hid.symm.trans (congrArg Video.id hax)) (head b hbs)
+      | inr has =>
+        cases List.mem_cons.1 hb with
+        | inl hbx => exact absurd (hid.trans (congrArg Video.id hbx)) (head a has)
+        | inr hbs => exact ih nodup.2 has hbs
   · intro v hv
     obtain ⟨o, ho, rfl⟩ := List.mem_map.1 hv
     exact sorted o (sound o ho).1
@@ -194,11 +197,32 @@ theorem filter_meets_contract {μ} (info : Selection.Version → μ)
     obtain ⟨o, ho, rfl⟩ := List.mem_map.1 hv
     exact nonneg o (sound o ho).1
 
-/-! ## Why the contract is needed: counterexamples (reproduced in Python) -/
+/-! ## The runtime check is exactly the contract -/
+
+def accepts {μ} [DecidableEq μ] (vs : List (Video μ)) : Bool :=
+  (vs.all fun a => vs.all fun b =>
+      decide (a.id = b.id → a.segs = b.segs ∧ a.extra = b.extra))
+    && vs.all fun v =>
+      decide (v.segs.Pairwise (fun p q => p.start ≤ q.start))
+        && v.segs.all (fun s => decide (0 ≤ s.start))
+
+theorem accepts_iff {μ} [DecidableEq μ] (vs : List (Video μ)) :
+    accepts vs = true ↔ Valid vs := by
+  simp only [accepts, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨ids, rest⟩
+    refine ⟨fun a ha b hb h => ?_, fun v hv => (rest v hv).1, fun v hv => (rest v hv).2⟩
+    obtain ⟨h1, h2⟩ := ids a ha b hb h
+    cases a; cases b; simp_all
+  · rintro ⟨ids, sorted, nonneg⟩
+    refine ⟨fun a ha b hb h => ?_, fun v hv => ⟨sorted v hv, nonneg v hv⟩⟩
+    rw [ids a ha b hb h]; exact ⟨rfl, rfl⟩
+
+/-! ## Why the contract is needed: counterexamples (the check rejects them) -/
 
 private def twice : List (Video String) := [⟨1, [⟨0, 5⟩], "A"⟩, ⟨1, [⟨500, 5⟩], "B"⟩]
 
-/-- Duplicate ids: video B's moment is reported under video A's metadata. -/
+/-- Conflicting ids: video B's moment is reported under video A's metadata. -/
 theorem duplicate_ids_mix_videos :
     (search 60 30 5 3 (fun _ c => c) twice).map (fun r => (r.extra, r.moments.map (·.start)))
       = [("A", [0, 500])] := by decide

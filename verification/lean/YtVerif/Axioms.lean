@@ -13,9 +13,8 @@ open YtVerif
 #print axioms Filter.filter_sublist
 #print axioms Filter.counts_conserved
 #print axioms Filter.no_marker_in_output
-#print axioms Filter.repeats_survive_around_marker
-#print axioms Filter.not_idempotent
-#print axioms Filter.fixed_no_long_run
+#print axioms Filter.no_long_run
+#print axioms Filter.idempotent
 #print axioms Moments.loop_eq_foldl
 #print axioms Moments.select_correct
 #print axioms Counts.partition
@@ -36,3 +35,4 @@ open YtVerif
 #print axioms Search.filter_meets_contract
 #print axioms Search.duplicate_ids_mix_videos
 #print axioms Search.negative_start_is_dropped
+#print axioms Search.accepts_iff

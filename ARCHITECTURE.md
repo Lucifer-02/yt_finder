@@ -101,7 +101,7 @@ khi chưa được yêu cầu. Không lưu audio/metadata audio/cache audio vào
 Whisper giải mã với VAD, `condition_on_previous_text=False`, `word_timestamps`,
 `hallucination_silence_threshold=2.0` và nhận dạng ngôn ngữ trên 4 đoạn audio (vẫn tự
 động). Hậu lọc bỏ đoạn chứa câu ảo giác đã biết (`ghiền mì gõ`, `la la school`,
-`amara org`) và gộp chuỗi ≥3 đoạn liên tiếp trùng văn bản chuẩn hóa còn đoạn đầu;
+`amara org`) trước, rồi gộp chuỗi ≥3 đoạn liên tiếp trùng văn bản chuẩn hóa còn đoạn đầu;
 log chỉ ghi số lượng. `config` của engine là `<model>;decode=<phiên bản>`; đổi tham số
 giải mã/hậu lọc phải tăng phiên bản để cache generate coi bản cũ là không khớp.
 
@@ -175,8 +175,9 @@ collector mà filter gửi qua (`channel_id`, `channel_title`, `transcript_sourc
 kết quả chỉ chứa link đã điền, không chứa mẫu.
 Cấu hình chung của filter và search nằm ở `yt_workflows.search_config.SearchConfig`.
 Search cache chỉ mở file mới, rỗng hoặc đã là cache (có bảng `embedding_vectors`).
-Bên cấp đầu vào phải bảo đảm, search không tự kiểm tra: `video_id` không trùng,
-segment xếp theo `start`, `start >= 0`. Chứng minh và phản ví dụ:
+`SearchEngine.prepare` gọi `documents.validate_videos` và ném `ValueError` khi: cùng
+`video_id` mà bản ghi khác nhau (bản lặp y hệt được chấp nhận), segment không xếp
+theo `start`, hoặc `start` âm/không hữu hạn. Chứng minh và phản ví dụ:
 [verification/README.md](verification/README.md).
 
 - Bộ lọc: kênh (ID/tên chính xác/URL canonical), ID video, ngôn ngữ, nguồn, mode.

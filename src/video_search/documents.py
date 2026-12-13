@@ -4,11 +4,12 @@ Search knows nothing about where videos come from: whoever selects them builds t
 objects. Anything else it wants shown with a result goes into ``metadata``, which is
 copied to every window and result but never interpreted.
 
-Callers must guarantee the following; search does not check them:
+:func:`validate_videos` rejects input that search would silently get wrong:
 
-- ``video_id`` is unique, otherwise moments are mixed between videos;
-- segments are ordered by ``start`` (result focus uses binary search);
-- every ``start`` is non-negative, otherwise the segment is not searchable.
+- one ``video_id`` means one record (exact repeats are allowed), otherwise
+  moments are mixed between videos;
+- segments must be ordered by ``start`` (result focus uses binary search);
+- every ``start`` must be finite and non-negative, otherwise the segment is lost.
 """
 
 import math
@@ -46,6 +47,31 @@ class Window(TypedDict):
     start: float
     end: float
     text: str
+
+
+def validate_videos(videos: Sequence[VideoTranscript]) -> None:
+    """Raise ValueError unless the videos satisfy the input contract above."""
+    seen: dict[str, VideoTranscript] = {}
+    for video in videos:
+        first = seen.setdefault(video.video_id, video)
+        if first is not video:
+            if first != video:
+                raise ValueError(
+                    f"Conflicting records for video ID in search input: {video.video_id}"
+                )
+            continue
+        previous = 0.0
+        for segment in video.segments:
+            if not math.isfinite(segment.start) or segment.start < 0:
+                raise ValueError(
+                    f"Video {video.video_id}: segment start must be finite and "
+                    "non-negative."
+                )
+            if segment.start < previous:
+                raise ValueError(
+                    f"Video {video.video_id}: segments must be ordered by start."
+                )
+            previous = segment.start
 
 
 def validate_windowing(window: float, stride: float) -> None:

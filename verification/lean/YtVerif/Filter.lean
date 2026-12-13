@@ -13,28 +13,21 @@ def groups (key : α → κ) : List α → List (List α)
       if key x = key y then (x :: y :: ys) :: rest else [x] :: (y :: ys) :: rest
     | g => [x] :: g
 
-def isMarker (marker : α → Bool) : List α → Bool
-  | [] => false
-  | x :: _ => marker x
+/-- What the Python loop keeps from one run. -/
+def keep (run : List α) : List α := if 3 ≤ run.length then run.take 1 else run
 
-/-- What the Python loop body keeps from one run. -/
-def keep (marker : α → Bool) (run : List α) : List α :=
-  if isMarker marker run then [] else if 3 ≤ run.length then run.take 1 else run
+def collapsedOf (run : List α) : Nat := if 3 ≤ run.length then run.length - 1 else 0
 
-def droppedOf (marker : α → Bool) (run : List α) : Nat :=
-  if isMarker marker run then run.length else 0
+def collapse (key : α → κ) (l : List α) : List α := (groups key l).flatMap keep
 
-def collapsedOf (marker : α → Bool) (run : List α) : Nat :=
-  if isMarker marker run then 0 else if 3 ≤ run.length then run.length - 1 else 0
-
+/-- Markers are removed first, then long runs are collapsed. -/
 def filter (key : α → κ) (marker : α → Bool) (l : List α) : List α :=
-  (groups key l).flatMap (keep marker)
+  collapse key (l.filter (fun x => !marker x))
 
-def dropped (key : α → κ) (marker : α → Bool) (l : List α) : Nat :=
-  ((groups key l).map (droppedOf marker)).sum
+def dropped (marker : α → Bool) (l : List α) : Nat := l.countP marker
 
 def collapsed (key : α → κ) (marker : α → Bool) (l : List α) : Nat :=
-  ((groups key l).map (collapsedOf marker)).sum
+  ((groups key (l.filter (fun x => !marker x))).map collapsedOf).sum
 
 /-! ## Properties that hold -/
 
@@ -48,51 +41,55 @@ theorem groups_flatten (key : α → κ) (l : List α) : (groups key l).flatten 
       split <;> simp_all
     · simp [ih]
 
-theorem keep_sublist (marker : α → Bool) (run : List α) : (keep marker run).Sublist run := by
+theorem keep_sublist (run : List α) : (keep run).Sublist run := by
   unfold keep; split
-  · exact List.nil_sublist _
-  · split
-    · exact List.take_sublist ..
-    · exact List.Sublist.refl _
+  · exact List.take_sublist ..
+  · exact List.Sublist.refl _
 
-private theorem flatMap_sublist (f : List α → List α) (hf : ∀ r, (f r).Sublist r)
-    (gs : List (List α)) : (gs.flatMap f).Sublist gs.flatten := by
+private theorem flatMap_sublist (gs : List (List α)) : (gs.flatMap keep).Sublist gs.flatten := by
   induction gs with
   | nil => simp
-  | cons g gs ih => simpa using (hf g).append ih
+  | cons g gs ih => simpa using (keep_sublist g).append ih
+
+private theorem collapse_sublist (key : α → κ) (l : List α) : (collapse key l).Sublist l := by
+  have := flatMap_sublist (groups key l)
+  rwa [groups_flatten] at this
 
 /-- The filter only removes segments: nothing is invented or reordered. -/
 theorem filter_sublist (key : α → κ) (marker : α → Bool) (l : List α) :
-    (filter key marker l).Sublist l := by
-  have := flatMap_sublist (keep marker) (keep_sublist marker) (groups key l)
-  rwa [groups_flatten] at this
+    (filter key marker l).Sublist l :=
+  (collapse_sublist key _).trans List.filter_sublist
 
-private theorem run_count (marker : α → Bool) (run : List α) :
-    (keep marker run).length + droppedOf marker run + collapsedOf marker run = run.length := by
-  unfold keep droppedOf collapsedOf
-  cases isMarker marker run
-  · by_cases h : 3 ≤ run.length
+private theorem collapse_count (key : α → κ) (l : List α) :
+    (collapse key l).length + ((groups key l).map collapsedOf).sum = l.length := by
+  have run_count : ∀ run : List α, (keep run).length + collapsedOf run = run.length := by
+    intro run; unfold keep collapsedOf
+    by_cases h : 3 ≤ run.length
     · simp [h]; omega
     · simp [h]
-  · simp
-
-/-- The two logged counters account for every removed segment. -/
-theorem counts_conserved (key : α → κ) (marker : α → Bool) (l : List α) :
-    (filter key marker l).length + dropped key marker l + collapsed key marker l
-      = l.length := by
   have aux : ∀ gs : List (List α),
-      (gs.flatMap (keep marker)).length + (gs.map (droppedOf marker)).sum
-        + (gs.map (collapsedOf marker)).sum = gs.flatten.length := by
+      (gs.flatMap keep).length + (gs.map collapsedOf).sum = gs.flatten.length := by
     intro gs
     induction gs with
     | nil => rfl
     | cons g gs ih =>
-      have := run_count marker g
+      have := run_count g
       simp only [List.flatMap_cons, List.map_cons, List.sum_cons, List.flatten_cons,
         List.length_append]
       omega
   have := aux (groups key l)
   rwa [groups_flatten] at this
+
+/-- The two logged counters account for every removed segment. -/
+theorem counts_conserved (key : α → κ) (marker : α → Bool) (l : List α) :
+    (filter key marker l).length + dropped marker l + collapsed key marker l = l.length := by
+  have h := collapse_count key (l.filter (fun x => !marker x))
+  have split := List.length_eq_countP_add_countP marker (l := l)
+  rw [← List.countP_eq_length_filter] at h
+  have : l.countP (fun x => !marker x) = l.countP (fun x => decide ¬marker x = true) := by
+    apply List.countP_congr; intro x _; simp
+  unfold filter dropped collapsed
+  omega
 
 private theorem group_const (key : α → κ) (l : List α) :
     ∀ g ∈ groups key l, g ≠ [] ∧ ∀ a ∈ g, ∀ b ∈ g, key a = key b := by
@@ -124,42 +121,13 @@ private theorem group_const (key : α → κ) (l : List α) :
       · exact ih g hg
 
 /-- No kept segment is a known marker. -/
-theorem no_marker_in_output (key : α → κ) (marker : α → Bool)
-    (hm : ∀ a b, key a = key b → marker a = marker b) (l : List α) :
+theorem no_marker_in_output (key : α → κ) (marker : α → Bool) (l : List α) :
     ∀ x ∈ filter key marker l, marker x = false := by
   intro x hx
-  obtain ⟨g, hg, hxg⟩ := List.mem_flatMap.1 hx
-  unfold keep at hxg
-  split at hxg
-  · simp at hxg
-  · rename_i hnm
-    have hxg' : x ∈ g := by
-      split at hxg
-      · exact List.mem_of_mem_take hxg
-      · exact hxg
-    cases g with
-    | nil => simp at hxg'
-    | cons y ys =>
-      have := (group_const key l _ hg).2 x hxg' y (by simp)
-      rw [hm x y this]
-      simpa [isMarker] using hnm
+  have := (collapse_sublist key _).subset hx
+  simpa using (List.mem_filter.1 this).2
 
-/-! ## A property that does NOT hold, although the docstring suggests it -/
-
-private def demo : List Nat := [1, 1, 0, 1, 1]
-
-/-- `0` is a marker. Removing it glues two short runs into a run of four repeats. -/
-theorem repeats_survive_around_marker :
-    filter id (· == 0) demo = [1, 1, 1, 1] := by decide
-
-/-- Consequently a second pass removes more: the filter is not idempotent. -/
-theorem not_idempotent :
-    filter id (· == 0) (filter id (· == 0) demo) ≠ filter id (· == 0) demo := by decide
-
-/-! ## Proposed fix: remove markers first, then collapse -/
-
-def fixed (key : α → κ) (marker : α → Bool) (l : List α) : List α :=
-  filter key (fun _ => false) (l.filter (fun x => !marker x))
+/-! ## No long run survives, so a second pass changes nothing -/
 
 /-- Adjacent runs have different keys. -/
 private def Separated (key : α → κ) : List (List α) → Prop
@@ -245,10 +213,8 @@ private theorem groups_of_runs (key : α → κ) (gs : List (List α))
     exact hs.1 a ha b hb
 
 private theorem keep_const (key : α → κ) (g : List α) (h : Const key g) :
-    Const key (keep (fun _ => false) g) ∧ (keep (fun _ => false) g).length ≤ 2 := by
-  have hm : isMarker (fun _ : α => false) g = false := by cases g <;> rfl
-  unfold keep; rw [hm]; simp only [Bool.false_eq_true, if_false]
-  split
+    Const key (keep g) ∧ (keep g).length ≤ 2 := by
+  unfold keep; split
   · refine ⟨⟨?_, fun a ha b hb => h.2 a (List.mem_of_mem_take ha) b (List.mem_of_mem_take hb)⟩, ?_⟩
     · cases g with
       | nil => exact absurd rfl h.1
@@ -256,11 +222,11 @@ private theorem keep_const (key : α → κ) (g : List α) (h : Const key g) :
     · simp; omega
   · exact ⟨h, by omega⟩
 
-private theorem keep_mem (g : List α) : ∀ a ∈ keep (fun _ => false) g, a ∈ g :=
-  fun _ ha => (keep_sublist _ g).subset ha
+private theorem keep_mem (g : List α) : ∀ a ∈ keep g, a ∈ g :=
+  fun _ ha => (keep_sublist g).subset ha
 
 private theorem separated_keep (key : α → κ) (gs : List (List α)) (hs : Separated key gs) :
-    Separated key (gs.map (keep (fun _ => false))) := by
+    Separated key (gs.map keep) := by
   induction gs with
   | nil => trivial
   | cons g gs ih =>
@@ -270,8 +236,8 @@ private theorem separated_keep (key : α → κ) (gs : List (List α)) (hs : Sep
       exact ⟨fun a ha b hb => hs.1 a (keep_mem g a ha) b (keep_mem h b hb), ih hs.2⟩
 
 private theorem groups_collapse (key : α → κ) (l : List α) :
-    groups key (filter key (fun _ => false) l) = (groups key l).map (keep (fun _ => false)) := by
-  unfold filter
+    groups key (collapse key l) = (groups key l).map keep := by
+  unfold collapse
   rw [List.flatMap_def]
   apply groups_of_runs
   · intro g hg
@@ -279,12 +245,31 @@ private theorem groups_collapse (key : α → κ) (l : List α) :
     exact (keep_const key r (group_const key l r hr)).1
   · exact separated_keep key _ (groups_separated key l)
 
-/-- The fixed filter never leaves three identical segments in a row. -/
-theorem fixed_no_long_run (key : α → κ) (marker : α → Bool) (l : List α) :
-    ∀ g ∈ groups key (fixed key marker l), g.length ≤ 2 := by
+/-- Never three identical segments in a row. -/
+theorem no_long_run (key : α → κ) (marker : α → Bool) (l : List α) :
+    ∀ g ∈ groups key (filter key marker l), g.length ≤ 2 := by
   intro g hg
-  rw [fixed, groups_collapse] at hg
+  rw [filter, groups_collapse] at hg
   obtain ⟨r, hr, rfl⟩ := List.mem_map.1 hg
   exact (keep_const key r (group_const key _ r hr)).2
+
+theorem idempotent (key : α → κ) (marker : α → Bool) (l : List α) :
+    filter key marker (filter key marker l) = filter key marker l := by
+  have clean : (filter key marker l).filter (fun x => !marker x) = filter key marker l := by
+    rw [List.filter_eq_self]
+    intro x hx; simp [no_marker_in_output key marker l x hx]
+  have same : ∀ gs : List (List α), (∀ g ∈ gs, g.length ≤ 2) → gs.flatMap keep = gs.flatten := by
+    intro gs
+    induction gs with
+    | nil => simp
+    | cons g gs ih =>
+      intro h
+      have hg := h g (by simp)
+      have : keep g = g := by unfold keep; rw [if_neg (by omega)]
+      simp [this, ih (fun x hx => h x (by simp [hx]))]
+  conv => lhs; unfold filter
+  rw [show (collapse key (l.filter fun x => !marker x)) = filter key marker l from rfl, clean]
+  unfold collapse
+  rw [same _ (no_long_run key marker l), groups_flatten]
 
 end YtVerif.Filter

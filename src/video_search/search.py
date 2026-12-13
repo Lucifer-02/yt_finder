@@ -17,6 +17,7 @@ from .documents import (
     TranscriptSegment,
     VideoTranscript,
     Window,
+    validate_videos,
     validate_windowing,
     video_windows,
 )
@@ -276,6 +277,7 @@ class SearchEngine:
         """Build windows only from the supplied immutable video records."""
         snapshot = tuple(videos)
         if snapshot != self._videos:
+            validate_videos(snapshot)
             windows = video_windows(
                 snapshot, window=self.window_seconds, stride=self.stride_seconds
             )

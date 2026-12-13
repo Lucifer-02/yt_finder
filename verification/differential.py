@@ -34,6 +34,7 @@ from video_search.cache import EmbeddingStore
 from video_search.documents import (
     TranscriptSegment,
     VideoTranscript,
+    validate_videos,
     windows_for_video,
 )
 from video_search.search import SearchEngine
@@ -389,6 +390,32 @@ def search_case(rng, engine):
     return "search " + ints(*request), ints(*expected)
 
 
+def accepts_case(rng):
+    """The runtime input check against the proven decision procedure."""
+    videos, request = [], [0]
+    for _ in range(rng.randint(0, 4)):
+        video, tag = rng.randint(0, 3), rng.randint(0, 1)
+        starts = [rng.randint(-1, 4) for _ in range(rng.randint(0, 3))]
+        if rng.random() < 0.7:
+            starts.sort()
+        copies = 2 if rng.random() < 0.2 else 1  # exact repeats must be accepted
+        for _ in range(copies):
+            segments = tuple(TranscriptSegment("x", a, 1) for a in starts)
+            videos.append(
+                VideoTranscript(
+                    str(video), "t", segments, metadata=(("tag", str(tag)),)
+                )
+            )
+            request += [video, tag, len(starts)] + [v for a in starts for v in (a, 1)]
+    request[0] = len(videos)
+    try:
+        validate_videos(videos)
+        accepted = 1
+    except ValueError:
+        accepted = 0
+    return "accepts " + ints(*request), ints(accepted)
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)
     total = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
@@ -407,6 +434,7 @@ def main() -> int:
             "counts": counts_case,
             "select": select_case,
             "bisect": bisect_case,
+            "accepts": accepts_case,
             "search": lambda rng: search_case(rng, engine),
         }
         for name, make in makers.items():

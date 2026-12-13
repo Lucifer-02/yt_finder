@@ -50,7 +50,7 @@ def runFilter (args : List Int) : List Int :=
   let l := (many item args).1
   let key := fun x : Int × Int × Bool => x.1
   let marker := fun x : Int × Int × Bool => x.2.2
-  [(Filter.dropped key marker l : Int), (Filter.collapsed key marker l : Int)]
+  [(Filter.dropped marker l : Int), (Filter.collapsed key marker l : Int)]
     ++ (Filter.filter key marker l).map (·.2.1)
 
 def runMoments : List Int → List Int
@@ -107,6 +107,12 @@ def runSearch : List Int → List Int
         ++ r.moments.flatMap (fun m => [m.start, m.stop])
   | _ => [-1]
 
+def runAccepts (args : List Int) : List Int :=
+  let video : List Int → Search.Video Int × List Int
+    | i :: tag :: r => let (g, r) := segments r; (⟨i.toNat, g, tag⟩, r)
+    | _ => (⟨0, [], 0⟩, [])
+  [if Search.accepts (many video args).1 then 1 else 0]
+
 def handle (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | cmd :: args =>
@@ -120,6 +126,7 @@ def handle (line : String) : String :=
       | "select" => runSelect ints
       | "bisect" => runBisect ints
       | "search" => runSearch ints
+      | "accepts" => runAccepts ints
       | _ => [-1]
     " ".intercalate (out.map toString)
   | [] => ""

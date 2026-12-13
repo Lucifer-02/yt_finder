@@ -42,6 +42,14 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(out[1].start, 1.0)
         self.assertEqual(collapsed, 2)
 
+    def test_marker_between_repeats_does_not_leave_a_long_run(self):
+        out, dropped, collapsed = filter_hallucinations(
+            segs("Cảm ơn", "cảm ơn", "Ghiền Mì Gõ", "Cảm ơn!", "cảm ơn")
+        )
+        self.assertEqual([s.text for s in out], ["Cảm ơn"])
+        self.assertEqual((dropped, collapsed), (1, 3))
+        self.assertEqual(filter_hallucinations(out), (out, 0, 0))
+
     def test_non_consecutive_repeats_untouched(self):
         out, _, _ = filter_hallucinations(segs("a", "b", "a", "b", "a"))
         self.assertEqual(len(out), 5)

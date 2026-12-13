@@ -85,6 +85,32 @@ class SearchBoundaryTests(unittest.TestCase):
                 self.assertEqual(result["moments"][0]["url"], expected)
                 self.assertNotIn("url_template", result)
 
+    def test_input_that_search_would_get_wrong_is_rejected(self):
+        def video(video_id, *starts):
+            segments = tuple(TranscriptSegment("needle", s, 5.0) for s in starts)
+            return VideoTranscript(video_id, "title", segments)
+
+        cache = EmbeddingStore(":memory:")
+        self.addCleanup(cache.close)
+        engine = SearchEngine(cache, mode="exact")
+        for videos, message in (
+            ([video("v", 0.0), video("v", 500.0)], "Conflicting records"),
+            ([video("v", 10.0, 100.0, 20.0)], "ordered by start"),
+            ([video("v", -5.0)], "non-negative"),
+            ([video("v", float("nan"))], "finite"),
+            ([video("v", float("inf"))], "finite"),
+        ):
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                engine.search("needle", videos)
+        repeated = video("v", 0.0)
+        self.assertEqual(len(engine.search("needle", [repeated, video("v", 0.0)])), 1)
+        # Equal starts are ordered, and a rejected input leaves the engine usable.
+        result = engine.search("needle", [video("v", 0.0, 0.0, 30.0)])
+        self.assertEqual(result[0]["video_id"], "v")
+
 
 if __name__ == "__main__":
     unittest.main()

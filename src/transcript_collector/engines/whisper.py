@@ -37,19 +37,27 @@ HALLUCINATION_MARKERS = tuple(
 
 
 def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int, int]:
-    """Drop known Whisper hallucinations and collapse runs of 3+ identical segments."""
+    """Drop known Whisper hallucinations, then collapse runs of 3+ identical segments.
+
+    Markers go first, so repeats separated only by a marker are collapsed as one run.
+    """
+    spoken = [
+        segment
+        for segment in segments
+        if not any(
+            marker in _normalize(segment.text) for marker in HALLUCINATION_MARKERS
+        )
+    ]
     kept: list[Segment] = []
-    dropped = collapsed = 0
-    for key, group in groupby(segments, key=lambda segment: _normalize(segment.text)):
+    collapsed = 0
+    for _, group in groupby(spoken, key=lambda segment: _normalize(segment.text)):
         run = list(group)
-        if any(marker in key for marker in HALLUCINATION_MARKERS):
-            dropped += len(run)
-        elif len(run) >= MIN_COLLAPSED_RUN:
+        if len(run) >= MIN_COLLAPSED_RUN:
             kept.append(run[0])
             collapsed += len(run) - 1
         else:
             kept.extend(run)
-    return kept, dropped, collapsed
+    return kept, len(segments) - len(spoken), collapsed
 
 
 def split_audio(audio: Any) -> Iterator[tuple[float, Any]]:
