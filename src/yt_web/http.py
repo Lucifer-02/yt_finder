@@ -218,7 +218,7 @@ def create_http_app(
 
     app = FastAPI(
         title="YT Finder",
-        version="0.2.1",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
